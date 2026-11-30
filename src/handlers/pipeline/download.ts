@@ -650,6 +650,10 @@ export function createDownloadFlow(
                   trackedEntry && destination?.[1] && !trackedEntry.destination
                 ) {
                   trackedEntry.destination = destination[1].trim();
+                  // Saved now, not at the next queue change: a restart in the
+                  // middle of this transfer has to know where its partial is,
+                  // or a cancel of the restored job leaves the bytes behind.
+                  jobsChanged();
                 }
 
                 const itemTitle = /title:(.+)/m.exec(output);
@@ -676,8 +680,11 @@ export function createDownloadFlow(
                   // Also on the entry: a cancel deletes exactly the partials
                   // of this one file name, and this is the only place the run
                   // ever names it.
-                  if (trackedEntry) {
+                  if (
+                    trackedEntry && trackedEntry.fileName !== capturedFileName
+                  ) {
                     trackedEntry.fileName = capturedFileName;
+                    jobsChanged();
                   }
                   logger.debug(
                     `Filename in destination: ${finalFileName}, basename: ${capturedFileName}, DB title: ${videoTitle}`,

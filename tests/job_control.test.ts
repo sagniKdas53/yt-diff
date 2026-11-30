@@ -105,6 +105,8 @@ function buildHarness(
      * window a cancel has to work through.
      */
     resumeListing?: (job: PausedJob) => Promise<unknown>;
+    /** Seen by the flow as the persister's trigger. */
+    onJobsChanged?: () => void;
   } = {},
 ): Harness {
   const savePath = Deno.makeTempDirSync();
@@ -131,6 +133,7 @@ function buildHarness(
       [...pausedJobs.values()].some((job) =>
         job.kind === "download" && job.url === url
       ),
+    onJobsChanged: deps.onJobsChanged,
   });
   const listingRuntime = createListingRuntime(
     pipelineDeps,
@@ -842,8 +845,13 @@ Deno.test("a run's counters and file name land on the entry it was queued as", a
   // read it before it is assigned, and `prefer-const` is right that a `let`
   // written once and never again is not one.
   const ref: { fake?: ManagedProcess } = {};
+  // What each save would have seen: a restart mid-transfer has to know where
+  // the partial is, so a save must follow the destination arriving.
+  const savedWith: (string | null | undefined)[] = [];
   const h = buildHarness({
     installVideoTable: true,
+    onJobsChanged: () =>
+      savedWith.push([...h.downloads.values()][0]?.destination),
     spawnPythonProcess: () => ref.fake!,
     streamTextChunks: (stream) =>
       (async function* () {
@@ -886,6 +894,10 @@ Deno.test("a run's counters and file name land on the entry it was queued as", a
 
     await stdoutRead.promise;
     const entry = [...h.downloads.values()][0];
+    assert(
+      savedWith.includes(`${h.savePath}/${FILE_NAME}`),
+      "a save is scheduled once the destination is known",
+    );
 
     const [view] = h.control.getQueueSnapshot();
     // The id minted on acceptance is the one the entry answers to: it survives
@@ -1427,6 +1439,66 @@ Deno.test("jobs - pause all and resume all", async () => {
     assertEquals(stateOf(h, second)?.state, "queued");
     assertEquals(stateOf(h, third)?.state, "queued");
   });
+});
+
+Deno.test("jobs - resume all with free slots starts the earliest job first", async () => {
+  // The restart case: every download comes back paused and nothing is
+  // running, so each resume could take a free slot the moment it joins.
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 3;
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    const { items } = await h.flow.resolveAndEnqueue(URLS, "None");
+    await tick();
+    const [first, second, third] = items.map((i) => i.id);
+    assertEquals(h.control.pauseAll().count, 3);
+    await tick();
+    // The flow re-reads the limit on every enqueue, so set it at the source.
+    config.queue.maxDownloads = 1;
+
+    assertEquals((await h.control.resumeAll()).count, 3);
+    await tick();
+    await tick();
+    assertEquals(stateOf(h, first)?.state, "running");
+    assertEquals(stateOf(h, second)?.queuePosition, 1);
+    assertEquals(stateOf(h, third)?.queuePosition, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
+Deno.test("jobs - held jobs in the line don't confuse the waiting ones' numbers", async () => {
+  const urls = [1, 2, 3, 4, 5, 6, 7].map((n) =>
+    `https://www.youtube.com/watch?v=h${n}`
+  );
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 1;
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    const { items } = await h.flow.resolveAndEnqueue(urls, "None");
+    await tick();
+    const ids = items.map((i) => i.id);
+    // Held jobs scattered through the line, then moves across them.
+    for (const id of [ids[2], ids[4]]) {
+      assertEquals(h.control.pauseJob(id).outcome, "paused");
+    }
+    assertEquals(h.control.moveJob(ids[6], "move-top").outcome, "moved");
+    assertEquals(h.control.moveJob(ids[1], "move-bottom").outcome, "moved");
+    assertEquals(h.control.moveJob(ids[5], "move-up").outcome, "moved");
+
+    const expected = h.flow.queue.order().filter((id) =>
+      !h.flow.queue.isHeld(id)
+    );
+    const numbered = h.control.getQueueSnapshot()
+      .filter((v) => v.state === "queued")
+      .sort((a, b) => a.queuePosition - b.queuePosition)
+      .map((v) => v.id);
+    assertEquals(numbered, expected);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
 });
 
 Deno.test("jobs - a download paused for 14 days is dropped with its partials", async () => {

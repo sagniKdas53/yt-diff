@@ -30,6 +30,7 @@ export class DownloadQueue {
   private running = 0;
   private line: Waiter[] = [];
   private listeners = new Set<() => void>();
+  private suspended = 0;
 
   constructor(maxConcurrent: number, private name = "DownloadQueue") {
     this.maxConcurrent = maxConcurrent;
@@ -139,6 +140,23 @@ export class DownloadQueue {
     return this.line.map((w) => w.id);
   }
 
+  /**
+   * Grants no slot until the returned release is called, so several jobs can
+   * join the line before any of them starts. Without this, a bulk resume with
+   * free slots would start whichever job joined first rather than whichever
+   * is first in line. Releasing twice is harmless.
+   */
+  suspend(): () => void {
+    this.suspended++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.suspended--;
+      this.pump();
+    };
+  }
+
   /** Called after every change to the line, for persisting it. */
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -146,6 +164,7 @@ export class DownloadQueue {
   }
 
   private pump(): void {
+    if (this.suspended > 0) return;
     while (this.running < this.maxConcurrent) {
       const index = this.line.findIndex((w) => !w.held);
       if (index === -1) return;

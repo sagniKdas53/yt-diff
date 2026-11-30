@@ -159,17 +159,19 @@ function snapshot(
 function numberByQueue(views: JobView[], order: string[]): JobView[] {
   const place = new Map(order.map((id, index) => [id, index]));
   const rank = (view: JobView) => place.get(view.id) ?? -1;
-  const sorted = [...views].sort((a, b) =>
-    a.state === "queued" && b.state === "queued"
-      ? rank(a) - rank(b) || a.queuePosition - b.queuePosition
-      : a.queuePosition - b.queuePosition
-  );
-  let waiting = 0;
-  return sorted.map((view) =>
-    view.state === "queued"
-      ? { ...view, queuePosition: ++waiting }
-      : { ...view, queuePosition: 0 }
-  );
+  // Two separate sorts, each over one consistent key. One comparator that
+  // used the line for queued pairs and acceptance for every other pair was
+  // not transitive: a held job between two waiting ones could leave them
+  // numbered in acceptance order after a move.
+  const working = views
+    .filter((view) => view.state !== "queued")
+    .sort((a, b) => a.queuePosition - b.queuePosition)
+    .map((view) => ({ ...view, queuePosition: 0 }));
+  const waiting = views
+    .filter((view) => view.state === "queued")
+    .sort((a, b) => rank(a) - rank(b) || a.queuePosition - b.queuePosition)
+    .map((view, index) => ({ ...view, queuePosition: index + 1 }));
+  return [...working, ...waiting];
 }
 
 /**
@@ -1010,16 +1012,24 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       .filter((job) => job.kind === "download")
       .sort((a, b) => b.queuePosition - a.queuePosition);
     const exits: Promise<void>[] = [];
-    for (const job of paused) {
-      const exit = retiringDownloads.get(job.url);
-      if (resumeJob(job.id).outcome === "resumed") {
-        count++;
-        if (exit) exits.push(exit);
+    // Each resume goes to the front, so they are added latest first; with
+    // slots free, that only keeps the order if none starts until all of them
+    // are in line.
+    const release = queue?.suspend();
+    try {
+      for (const job of paused) {
+        const exit = retiringDownloads.get(job.url);
+        if (resumeJob(job.id).outcome === "resumed") {
+          count++;
+          if (exit) exits.push(exit);
+        }
       }
+      // The resumed jobs join the line right after these settle.
+      await Promise.all(exits);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      release?.();
     }
-    // The resumed jobs join the line right after these settle.
-    await Promise.all(exits);
-    await new Promise((resolve) => setTimeout(resolve, 0));
     for (const id of queue?.order() ?? []) {
       if (queue?.isHeld(id) && resumeJob(id).outcome === "resumed") count++;
     }
