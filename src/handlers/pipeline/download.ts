@@ -82,6 +82,13 @@ export interface DownloadFlow {
   cancelDownload: (url: string) => CancelOutcome;
 }
 
+/** How a job joins the line; `carry` restores a resumed job's file fields. */
+interface StartOptions {
+  front?: boolean;
+  after?: Promise<void>;
+  carry?: Pick<DownloadProcessEntry, "savePath" | "fileName" | "destination">;
+}
+
 export function createDownloadFlow(
   deps: PipelineHandlerDependencies,
   downloadProcesses: Map<string, DownloadProcessEntry>,
@@ -282,7 +289,7 @@ export function createDownloadFlow(
   async function downloadItemsConcurrently(
     items: QueuedDownloadItem[],
     maxConcurrent: number = 2,
-    start: { front?: boolean; after?: Promise<void> } = {},
+    start: StartOptions = {},
   ): Promise<boolean> {
     logger.trace(
       `Downloading ${items.length} videos concurrently (max ${maxConcurrent} concurrent)`,
@@ -338,18 +345,32 @@ export function createDownloadFlow(
     resume: { after?: Promise<void> } = {},
   ): void {
     const item = job.item as DownloadItem;
+    // The acceptance key is kept, not renumbered: Resume all orders by it, and
+    // a fresh number on each resume would reverse the order the next time.
+    // Later submissions must still number after it, a restored one included.
+    queueSequence = Math.max(queueSequence, job.queuePosition);
     void downloadItemsConcurrently(
       [
-        { ...item, queuePosition: ++queueSequence, id: job.id },
+        { ...item, queuePosition: job.queuePosition, id: job.id },
       ],
       config.queue.maxDownloads,
-      { front: true, after: resume.after },
+      {
+        front: true,
+        after: resume.after,
+        // Until the new run reports them, these are the only record of where
+        // the partial files are; a save before then must not drop them.
+        carry: {
+          savePath: job.savePath,
+          fileName: job.fileName,
+          destination: job.destination,
+        },
+      },
     );
   }
 
   async function downloadWithSemaphore(
     downloadItem: QueuedDownloadItem,
-    start: { front?: boolean; after?: Promise<void> } = {},
+    start: StartOptions = {},
   ): Promise<DownloadResult> {
     logger.trace(
       `Starting download with semaphore: ${JSON.stringify(downloadItem)}`,
@@ -372,6 +393,7 @@ export function createDownloadFlow(
       lastStdoutActivity: now,
       spawnTimeStamp: now,
       status: "pending",
+      ...start.carry,
     };
 
     const entryKey = `pending_${videoUrl}_${Date.now()}`;
@@ -426,9 +448,6 @@ export function createDownloadFlow(
     } finally {
       if (downloadProcesses.has(entryKey)) {
         downloadProcesses.delete(entryKey);
-      }
-      if (downloadProcesses.size === 0) {
-        queueSequence = 0;
       }
       jobsChanged();
     }

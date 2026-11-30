@@ -1438,6 +1438,54 @@ Deno.test("jobs - a resume waits past the SIGKILL until the old yt-dlp is gone",
   }
 });
 
+Deno.test("jobs - resume all twice still starts the earliest job first", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 3;
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    const { items } = await h.flow.resolveAndEnqueue(URLS, "None");
+    await tick();
+    const [first, second, third] = items.map((i) => i.id);
+    // One full round first; the second, checked below, is the one that reversed.
+    for (let round = 0; round < 1; round++) {
+      assertEquals(h.control.pauseAll().count, 3);
+      await tick();
+      assertEquals((await h.control.resumeAll()).count, 3);
+      await tick();
+      await tick();
+    }
+    config.queue.maxDownloads = 1;
+    assertEquals(h.control.pauseAll().count, 3);
+    await tick();
+    assertEquals((await h.control.resumeAll()).count, 3);
+    await tick();
+    await tick();
+    assertEquals(stateOf(h, first)?.state, "running");
+    assertEquals(stateOf(h, second)?.queuePosition, 1);
+    assertEquals(stateOf(h, third)?.queuePosition, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
+Deno.test("jobs - a resume waiting for a slot keeps where its partial files are", async () => {
+  await withOneSlot(async (h, [first]) => {
+    const entry = [...h.downloads.values()].find((e) => e.id === first)!;
+    entry.destination = "/data/None/q1.mp4";
+    entry.fileName = "q1.mp4";
+    h.control.pauseJob(first);
+    await tick();
+    // The second job has the slot now, so the resumed one waits in line.
+    assertEquals(h.control.resumeJob(first).outcome, "resumed");
+    await tick();
+    assertEquals(stateOf(h, first)?.state, "queued");
+    const waiting = [...h.downloads.values()].find((e) => e.id === first)!;
+    assertEquals(waiting.destination, "/data/None/q1.mp4");
+    assertEquals(waiting.fileName, "q1.mp4");
+  });
+});
+
 Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;
