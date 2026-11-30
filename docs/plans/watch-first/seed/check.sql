@@ -72,7 +72,8 @@ CREATE TEMP TABLE placed AS
 CREATE TEMP TABLE big AS
   SELECT host, ch FROM placed
   WHERE NOT in_playlist AND NOT clip AND ch IS NOT NULL
-  GROUP BY 1, 2 HAVING count(*) >= 3;
+  -- CHANNEL_MIN_VIDEOS: a new channel needs five (rules version 3).
+  GROUP BY 1, 2 HAVING count(*) >= 5;
 
 \echo positions: rows, distinct positions, tied positions, rows in ties, inversions
 WITH r AS (
