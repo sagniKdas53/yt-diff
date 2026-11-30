@@ -1011,21 +1011,22 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     const paused = [...pausedJobs.values()]
       .filter((job) => job.kind === "download")
       .sort((a, b) => b.queuePosition - a.queuePosition);
-    const exits: Promise<void>[] = [];
     // Each resume goes to the front, so they are added latest first; with
     // slots free, that only keeps the order if none starts until all of them
     // are in line.
     const release = queue?.suspend();
     try {
-      for (const job of paused) {
-        const exit = retiringDownloads.get(job.url);
-        if (resumeJob(job.id).outcome === "resumed") {
-          count++;
-          if (exit) exits.push(exit);
-        }
-      }
-      // The resumed jobs join the line right after these settle.
+      // A resume made while its run is still exiting joins the line when that
+      // run exits, so runs exiting out of order would put the jobs in line out
+      // of order. Wait for all of them first, then add them in one pass.
+      const exits = paused
+        .map((job) => retiringDownloads.get(job.url))
+        .filter((exit): exit is Promise<void> => exit !== undefined);
       await Promise.all(exits);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const job of paused) {
+        if (resumeJob(job.id).outcome === "resumed") count++;
+      }
       await new Promise((resolve) => setTimeout(resolve, 0));
     } finally {
       release?.();

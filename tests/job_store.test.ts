@@ -191,3 +191,35 @@ Deno.test("restart - a failing save is logged and never thrown", async () => {
   await persister.flush();
   assert(collected >= 1);
 });
+
+Deno.test("restart - a download asked for while the queue loads wins over its saved copy", async () => {
+  let finishLoad!: (jobs: PausedJob[]) => void;
+  const saves: PausedJob[][] = [];
+  const store: JobStore = {
+    load: () => new Promise((resolve) => (finishLoad = resolve)),
+    save: (jobs) => {
+      saves.push(jobs);
+      return Promise.resolve();
+    },
+  };
+  const pipeline = createPipelineHandlers(stubDeps, { jobStore: store });
+  const restoring = pipeline.restoreJobs();
+  // The server is already up: the same video is asked for again.
+  pipeline.downloadProcesses.set(
+    "k",
+    running({ url: paused().url, id: "live" }) as never,
+  );
+  finishLoad([
+    paused(),
+    paused({ id: "p2", url: "https://www.youtube.com/watch?v=p2" }),
+  ]);
+  assertEquals(await restoring, 1);
+  assertEquals(pipeline.getQueueSnapshot().map((v) => v.id).sort(), [
+    "live",
+    "p2",
+  ]);
+  // Nothing was written before the saved queue had been read.
+  assertEquals(saves.length, 0);
+  await pipeline.flushJobs();
+  assertEquals(saves.at(-1)!.map((j) => j.id).sort(), ["live", "p2"]);
+});

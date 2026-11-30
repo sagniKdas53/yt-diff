@@ -47,7 +47,13 @@ export function createPipelineHandlers(
       () => jobsToPersist(downloadProcesses.values(), pausedJobs.values()),
     )
     : null;
-  const onJobsChanged = () => persister?.schedule();
+  // While the saved queue is loading, a save would write the store before it
+  // has been read and lose what the last run kept. The restore saves once
+  // when it is done, with everything in it.
+  let restoring = false;
+  const onJobsChanged = () => {
+    if (!restoring) persister?.schedule();
+  };
 
   const processManager = createProcessManager(downloadProcesses, listProcesses);
   const downloadFlow = createDownloadFlow(
@@ -84,16 +90,25 @@ export function createPipelineHandlers(
   /**
    * Loads what the last run saved, **as paused**, and drops anything paused
    * for longer than PAUSED_JOB_TTL_MS with its partial files. Call once at
-   * boot, before the HTTP server takes requests.
+   * boot. The server may already be taking requests while it loads, so a
+   * download accepted in that window wins over its saved copy.
    */
   async function restoreJobs(): Promise<number> {
     if (!options.jobStore) return 0;
     let restored = 0;
+    restoring = true;
     try {
       const saved = await options.jobStore.load();
       const now = Date.now();
+      // Read after the load: these are the downloads asked for while it ran.
+      // Bringing a saved copy back beside one would leave two jobs on one
+      // file, and cancelling the paused copy would delete the live partial.
+      const live = new Set(
+        Array.from(downloadProcesses.values(), (entry) => entry.url),
+      );
       for (const job of saved) {
         if (pausedJobs.has(job.id)) continue;
+        if (job.kind === "download" && live.has(job.url)) continue;
         pausedJobs.set(job.id, {
           ...job,
           paused: true,
@@ -112,6 +127,8 @@ export function createPipelineHandlers(
       logger.error("Could not restore the saved download queue", {
         error: (error as Error).message,
       });
+    } finally {
+      restoring = false;
     }
     onJobsChanged();
     return restored;

@@ -1361,6 +1361,46 @@ Deno.test("jobs - with one slot busy, a resumed job reports position 1", async (
   });
 });
 
+Deno.test("jobs - resume all keeps the order when paused runs exit out of order", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 3;
+  // The first three runs exit only when told to, as a slow yt-dlp would.
+  const exits: PromiseWithResolvers<Deno.CommandStatus>[] = [];
+  const slow = () => {
+    const p = pendingProcess();
+    if (exits.length >= 3) return p;
+    const exit = Promise.withResolvers<Deno.CommandStatus>();
+    exits.push(exit);
+    return { ...p, status: exit.promise, kill: () => true };
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  const exited = { success: false, code: 143, signal: "SIGTERM" } as const;
+  try {
+    const { items } = await h.flow.resolveAndEnqueue(URLS, "None");
+    await tick();
+    const [first, second, third] = items.map((i) => i.id);
+    assertEquals(h.control.pauseAll().count, 3);
+    config.queue.maxDownloads = 1;
+
+    const resuming = h.control.resumeAll();
+    // The earliest run exits first, which used to put it last in line.
+    exits[0].resolve(exited);
+    await tick();
+    exits[1].resolve(exited);
+    await tick();
+    exits[2].resolve(exited);
+    assertEquals((await resuming).count, 3);
+    await tick();
+    await tick();
+    assertEquals(stateOf(h, first)?.state, "running");
+    assertEquals(stateOf(h, second)?.queuePosition, 1);
+    assertEquals(stateOf(h, third)?.queuePosition, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
 Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;
