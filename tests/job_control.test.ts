@@ -1658,6 +1658,44 @@ Deno.test("jobs - a download paused for 14 days is dropped with its partials", a
   }
 });
 
+Deno.test("cancel - a resume still waiting on the old yt-dlp deletes only after it exits", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const slow = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    const running = [...h.downloads.values()].find((e) => e.id === job.id)!;
+    running.destination = `${h.savePath}/q1.mp4`;
+    write(h.savePath, ["q1.mp4.part"]);
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    await tick();
+    let settled = false;
+    const cancelling = h.control.cancelJob(job.id).then((r) => {
+      settled = true;
+      return r;
+    });
+    await tick();
+    assertEquals(settled, false, "waits for the old yt-dlp first");
+    assertEquals(remaining(h.savePath), ["q1.mp4.part"]);
+    exit.resolve({ success: false, code: 143, signal: "SIGTERM" });
+    const result = await cancelling;
+    assertEquals(result.partialDeleted, true);
+    assertEquals(remaining(h.savePath), []);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
 Deno.test("jobs - a download held for more than 14 days is dropped with its partial files", async () => {
   await withOneSlot(async (h, [, second, third]) => {
     write(h.savePath, ["q2.mp4.part", "neighbour.mp4.part"]);

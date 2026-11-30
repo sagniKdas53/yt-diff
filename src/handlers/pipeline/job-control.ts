@@ -831,6 +831,9 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
         // carries the destination of the run it was paused from. A fresh
         // submission never has one, as only a started run reports it.
         if (entry.destination) {
+          // The run it was paused from may still be exiting with the .part
+          // open; deleting under it is how a cancelled partial grows back.
+          await retiringDownloads.get(entry.url);
           return await cancelledDownload(id, pausedDownload(entry));
         }
         logger.info("Dropped a queued download; nothing to delete", {
