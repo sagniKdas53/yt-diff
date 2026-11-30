@@ -4,7 +4,6 @@ import { reply } from "./replies.ts";
 import type { BotRuntime, DeliveryMode } from "./runtime.ts";
 import { handleSubmission } from "./submissions.ts";
 import type { BotStore, UnsettledSubmissionRecord } from "./store.ts";
-import type { DeliveryTarget } from "./types.ts";
 
 /**
  * Telegram keeps an undelivered update for 24 h and then drops it. Nothing on
@@ -203,10 +202,6 @@ async function replayPage(
       continue;
     }
 
-    const target: DeliveryTarget = {
-      platform: row.platform,
-      chatId: row.chatId,
-    };
     try {
       // No "picking up where I left off" message: the replay sends its own
       // silent acknowledgement and then the result, which is all the chat
