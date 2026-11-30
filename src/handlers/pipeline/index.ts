@@ -20,22 +20,49 @@ import { createJobControl, processJobActionRequest } from "./job-control.ts";
 import { processCancelRequest } from "./cancel.ts";
 import { locateVideo, processLocateRequest } from "./locate.ts";
 import { processListingRequest } from "./listing-requests.ts";
+import { createPersister, jobsToPersist, type JobStore } from "./job-store.ts";
+import { logger } from "../../logger.ts";
 
 export * from "./types.ts";
 
-export function createPipelineHandlers(deps: PipelineHandlerDependencies) {
+/** How often paused downloads are checked for expiry. */
+const PAUSED_EXPIRY_CHECK_MS = 60 * 60 * 1000;
+
+export function createPipelineHandlers(
+  deps: PipelineHandlerDependencies,
+  options: {
+    /** Keeps queued and paused downloads across a restart. */
+    jobStore?: JobStore;
+  } = {},
+) {
   const downloadProcesses = new Map<string, DownloadProcessEntry>();
   const listProcesses = new Map<string, ListingProcessEntry>();
   // Jobs stopped on request. Kept apart from both process maps because they
   // have no process, and those maps are swept on staleness clocks.
   const pausedJobs = new Map<string, PausedJob>();
 
+  const persister = options.jobStore
+    ? createPersister(
+      options.jobStore,
+      () => jobsToPersist(downloadProcesses.values(), pausedJobs.values()),
+    )
+    : null;
+  const onJobsChanged = () => persister?.schedule();
+
   const processManager = createProcessManager(downloadProcesses, listProcesses);
   const downloadFlow = createDownloadFlow(
     deps,
     downloadProcesses,
     processManager,
+    {
+      isPaused: (url) =>
+        Array.from(pausedJobs.values()).some((job) =>
+          job.kind === "download" && job.url === url
+        ),
+      onJobsChanged,
+    },
   );
+  downloadFlow.queue.onChange(onJobsChanged);
   const listingRuntime = createListingRuntime(
     deps,
     listProcesses,
@@ -50,7 +77,62 @@ export function createPipelineHandlers(deps: PipelineHandlerDependencies) {
     resumeListing: (job: PausedJob) => resumeListing(listingRuntime, job),
     abandonListing: (id: string) => listingRuntime.abandon(id),
     safeEmit: deps.safeEmit,
+    queue: downloadFlow.queue,
+    onJobsChanged,
   });
+
+  /**
+   * Loads what the last run saved, **as paused**, and drops anything paused
+   * for longer than PAUSED_JOB_TTL_MS with its partial files. Call once at
+   * boot, before the HTTP server takes requests.
+   */
+  async function restoreJobs(): Promise<number> {
+    if (!options.jobStore) return 0;
+    let restored = 0;
+    try {
+      const saved = await options.jobStore.load();
+      const now = Date.now();
+      for (const job of saved) {
+        if (pausedJobs.has(job.id)) continue;
+        pausedJobs.set(job.id, {
+          ...job,
+          paused: true,
+          status: "pending",
+          pausedAt: job.pausedAt ?? now,
+        });
+        restored++;
+      }
+      const expired = await jobControl.expirePaused(now);
+      logger.info("Restored the saved download queue as paused", {
+        restored: restored - expired,
+        expired,
+      });
+      restored -= expired;
+    } catch (error) {
+      logger.error("Could not restore the saved download queue", {
+        error: (error as Error).message,
+      });
+    }
+    onJobsChanged();
+    return restored;
+  }
+
+  /** Starts the hourly expiry of old paused downloads. Returns a stop. */
+  function startPausedExpiry(): () => void {
+    const timer = setInterval(() => {
+      void jobControl.expirePaused().catch((error: Error) => {
+        logger.error("Paused-download expiry failed", {
+          error: error.message,
+        });
+      });
+    }, PAUSED_EXPIRY_CHECK_MS);
+    try {
+      Deno.unrefTimer(timer as unknown as number);
+    } catch {
+      // Best effort: the interval is cleared on shutdown either way.
+    }
+    return () => clearInterval(timer);
+  }
 
   return {
     cleanupStaleProcesses,
@@ -115,6 +197,13 @@ export function createPipelineHandlers(deps: PipelineHandlerDependencies) {
     pauseJob: jobControl.pauseJob,
     resumeJob: jobControl.resumeJob,
     cancelJob: jobControl.cancelJob,
+    moveJob: jobControl.moveJob,
+    pauseAll: jobControl.pauseAll,
+    resumeAll: jobControl.resumeAll,
+    restoreJobs,
+    startPausedExpiry,
+    /** Writes the queue now, for a clean shutdown. */
+    flushJobs: () => persister?.flush() ?? Promise.resolve(),
     syncExtras: downloadFlow.syncExtras,
     getListingQueueDepth: () => getListingQueueDepth(listingRuntime),
   };
