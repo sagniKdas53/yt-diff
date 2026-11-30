@@ -108,7 +108,7 @@ dbTest(
 
     assertEquals(clips.status, 200);
     assertEquals(clips.count, 149);
-    assertEquals(archive.count, 366);
+    assertEquals(archive.count, 376);
     // `count` is what the pager shows: it must match the rows, not the join.
     assertEquals(clips.urls.length, clips.count);
     assertEquals(archive.urls.length, archive.count);
@@ -221,7 +221,7 @@ dbTest(
     const [{ key }] = await rows<{ key: string }>(
       `SELECT "channelKey" AS key ${NONE} AND v.site = 'edge.example' LIMIT 1`,
     );
-    assertEquals((await getsub({ filter: { channel: key } })).count, 3);
+    assertEquals((await getsub({ filter: { channel: key } })).count, 5);
 
     const bands: Record<string, string> = {
       clip: `v."durationSeconds" < 120`,
@@ -255,7 +255,7 @@ dbTest("filters db - hostile text is a value, never SQL", async () => {
   assertEquals((await getsub({ filter: { channel: hostile } })).count, 0);
   // The real hostile key from the pack, quote and all, still finds its rows.
   const key = "edge.example:o'neil'; drop table video_metadata;--";
-  assertEquals((await getsub({ filter: { channel: key } })).count, 3);
+  assertEquals((await getsub({ filter: { channel: key } })).count, 5);
   assertEquals(await count(`SELECT COUNT(*) n FROM video_metadata`), before);
 });
 
@@ -426,8 +426,11 @@ dbTest(
      WHERE "playlistUrl" = ${quote(playlistUrl)}
      ORDER BY "positionInPlaylist" ASC, id ASC`,
     );
-    // Added 3rd, 2nd, 1st of February: newest first, all before position 1.
+    // Added 7th, 6th, 3rd, 2nd, 1st of February: newest first, all before
+    // position 1.
     assertEquals(ordered.map((r) => r.videoUrl), [
+      "https://www.edge.example/v/5",
+      "https://edge.example/v/4",
       "https://edge.example/v/3",
       "https://m.edge.example/v/2",
       "https://www.edge.example/v/1",
@@ -463,7 +466,11 @@ dbTest(
     assertEquals(after.all, expectedAll);
     assertEquals(after.notSwept, 0);
     assertEquals(after.clips, 149);
-    assertEquals(after.archive, 366);
+    assertEquals(after.archive, 376);
+    // 05d Task 3: the two Archive rows in the left panel.
+    assertEquals(after.archiveSaved + after.archiveLinks, after.archive);
+    assertEquals(after.archiveSaved, 47);
+    assertEquals(after.archiveLinks, 329);
     assertEquals(
       after.bot,
       await count(
@@ -578,7 +585,7 @@ dbTest(
     }
     const oneil = got.creators.find((c) => c.key.startsWith("edge.example:"));
     assertEquals(oneil?.name, "O'Neil");
-    assertEquals(oneil?.count, 3);
+    assertEquals(oneil?.count, 5);
   },
 );
 

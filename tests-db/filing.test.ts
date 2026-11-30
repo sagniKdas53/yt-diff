@@ -65,7 +65,7 @@ dbTest(
   "filing db - the pack and edge cases land on the expected totals",
   async () => {
     const summary = await apply();
-    assertEquals(summary.considered, 581);
+    assertEquals(summary.considered, 583);
     assertEquals(summary.failedGroups, 0);
     assertEquals(summary.withoutFacets, 0);
 
@@ -87,11 +87,13 @@ dbTest(
         // videos (05c), and the 49 second video is a clip instead.
         in_playlist: 43,
         clips: 149,
-        in_channels: 23,
-        channels: 6,
-        saved: 45,
-        links: 321,
-        total: 581,
+        // A new channel needs five videos (05d): the pack makes two, the
+        // edge cases one.
+        in_channels: 15,
+        channels: 3,
+        saved: 47,
+        links: 329,
+        total: 583,
       },
     );
   },
@@ -111,6 +113,8 @@ dbTest("filing db - every edge row is placed where the plan says", async () => {
     ["https://www.edge.example/v/1", "channel"],
     ["https://m.edge.example/v/2", "channel"],
     ["https://edge.example/v/3", "channel"],
+    ["https://edge.example/v/4", "channel"],
+    ["https://www.edge.example/v/5", "channel"],
     ["https://other.example/v/1", "archive links"],
     ["https://other.example/v/2", "archive links"],
     ["https://match.example/v/1", `playlist ${END_PLAYLIST}`],
@@ -132,7 +136,9 @@ dbTest("filing db - every edge row is placed where the plan says", async () => {
        WHERE "playlistUrl" IN ('${END_PLAYLIST}', '${MIXED_PLAYLIST}')`,
     )).map((r) => [r.playlistUrl, r.kind]),
   );
-  assertEquals(kinds[END_PLAYLIST], "channel");
+  // One account's videos, and still kind "playlist": the sweep leaves the
+  // kind of your playlists alone.
+  assertEquals(kinds[END_PLAYLIST], "playlist");
   assertEquals(kinds[MIXED_PLAYLIST], "playlist");
 });
 
@@ -152,20 +158,22 @@ dbTest(
         AND (SELECT COUNT(*) FROM video_filing f WHERE f."videoUrl" = m."videoUrl") <> 1`),
       0,
     );
-    assertEquals(await count(`SELECT COUNT(*) n FROM video_filing`), 581);
+    assertEquals(await count(`SELECT COUNT(*) n FROM video_filing`), 583);
   },
 );
 
 dbTest("filing db - a second sweep reports everything unchanged", async () => {
   await apply();
   const second = await apply();
-  assertEquals(second.unchanged, 581);
+  assertEquals(second.unchanged, 583);
   assertEquals(
     second.toPlaylist + second.toChannel + second.toClips + second.toArchive,
     0,
   );
   assertEquals(second.newChannels, 0);
-  assertEquals(second.channelLikePlaylists, 0);
+  // Counted again, not relabelled: the End playlist stays kind "playlist".
+  assertEquals(second.channelLikePlaylists, 1);
+  assertEquals(second.folded, 0);
 });
 
 dbTest(
@@ -209,7 +217,7 @@ dbTest(
       await count(
         `SELECT COUNT(*) n FROM video_metadata WHERE site = 'edge.example'`,
       ),
-      3,
+      5,
     );
     // The same id on another site is another channel, and two videos aren't enough.
     assertEquals(
@@ -474,7 +482,7 @@ dbTest(
 
     const undone = await undoFiling({ apply: true });
     assertEquals(undone.lockedKept, 1);
-    assertEquals(undone.filingRowsRemoved, 580);
+    assertEquals(undone.filingRowsRemoved, 582);
 
     // Everything else is gone, and the counts are back where they started.
     const kept = await rows<
@@ -542,9 +550,9 @@ dbTest(
     const before = await shape();
     const dry = await undoFiling({ apply: false });
     assertEquals(dry.lockedKept, 1);
-    assertEquals(dry.filingRowsRemoved, 580);
+    assertEquals(dry.filingRowsRemoved, 582);
     assertEquals(await shape(), before);
-    assertEquals(await count(`SELECT COUNT(*) n FROM video_filing`), 581);
+    assertEquals(await count(`SELECT COUNT(*) n FROM video_filing`), 583);
   },
 );
 
