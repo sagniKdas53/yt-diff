@@ -689,6 +689,12 @@ export interface DownloadCompletionUpdates extends DiscoveredMetadata {
 export interface DownloadProcessEntry extends ProcessLike, JobIdentity {
   /** What resume re-enqueues; the item this entry was accepted for. */
   item: DownloadItem;
+  /**
+   * When Pause held this queued entry in place; epoch ms. Held jobs expire
+   * like paused ones, and this is the age they expire by, saved as their
+   * `pausedAt` so a restart does not make them new again.
+   */
+  heldAt?: number;
   /** Where yt-dlp was told to write, and where its partial files are. */
   savePath?: string;
   /** Parsed from the run's own `fileName:` line; null until it arrives. */

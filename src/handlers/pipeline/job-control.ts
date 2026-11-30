@@ -537,6 +537,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
         // A queued download is held where it stands: it keeps its place in
         // line and is skipped until you resume it (plan 07, finding 4).
         if (queue?.hold(id)) {
+          entry.heldAt = Date.now();
           logger.info("Held a queued download in place", {
             id,
             url: entry.url,
@@ -658,6 +659,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     if (!job) {
       if (queue?.unhold(id)) {
         const held = findById(downloadProcesses, id);
+        if (held) delete held.entry.heldAt;
         logger.info("Released a held download", { id, url: held?.entry.url });
         safeEmit?.("job-resumed", { id, url: held?.entry.url });
         jobsChanged();
@@ -825,6 +827,12 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
         // when its turn would have come (plan 07, finding 5).
         queue?.remove(id);
         jobsChanged();
+        // A resume waiting for a slot has no process but may have bytes: it
+        // carries the destination of the run it was paused from. A fresh
+        // submission never has one, as only a started run reports it.
+        if (entry.destination) {
+          return await cancelledDownload(id, pausedDownload(entry));
+        }
         logger.info("Dropped a queued download; nothing to delete", {
           id,
           url: entry.url,
@@ -1067,6 +1075,17 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       logger.info("Dropped a download paused for too long", {
         id: job.id,
         url: job.url,
+      });
+    }
+    // Held ones are paused too, only kept in line rather than out of it.
+    for (const entry of [...downloadProcesses.values()]) {
+      if (entry.spawnedProcess || entry.heldAt === undefined) continue;
+      if (now - entry.heldAt < PAUSED_JOB_TTL_MS) continue;
+      if ((await cancelJob(entry.id)).outcome !== "cancelled") continue;
+      dropped++;
+      logger.info("Dropped a download held for too long", {
+        id: entry.id,
+        url: entry.url,
       });
     }
     if (dropped > 0) jobsChanged();

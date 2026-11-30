@@ -54,6 +54,8 @@ const STDERR_TAIL_BYTES = 500;
 
 /** What the download pipeline exposes to the routes, the bot and the jobs. */
 export interface DownloadFlow {
+  /** Numbers later submissions after a job restored with this number. */
+  noteAcceptance: (queuePosition: number) => void;
   processDownloadRequest: (
     requestBody: DownloadRequestBody,
     response: HttpResponseLike,
@@ -340,6 +342,17 @@ export function createDownloadFlow(
    * to 1 it should be 2nd": it never interrupts a running download, and it
    * doesn't wait behind everything queued since it stopped.
    */
+  /**
+   * Acceptance numbers outlive the run that gave them: restored jobs keep
+   * theirs, so the counter starts past them or a new download would share or
+   * undercut an older job's number and jump ahead of it on Resume all.
+   */
+  function noteAcceptance(queuePosition: number): void {
+    if (Number.isFinite(queuePosition)) {
+      queueSequence = Math.max(queueSequence, queuePosition);
+    }
+  }
+
   function resumeDownload(
     job: PausedJob,
     resume: { after?: Promise<void> } = {},
@@ -347,8 +360,7 @@ export function createDownloadFlow(
     const item = job.item as DownloadItem;
     // The acceptance key is kept, not renumbered: Resume all orders by it, and
     // a fresh number on each resume would reverse the order the next time.
-    // Later submissions must still number after it, a restored one included.
-    queueSequence = Math.max(queueSequence, job.queuePosition);
+    noteAcceptance(job.queuePosition);
     void downloadItemsConcurrently(
       [
         { ...item, queuePosition: job.queuePosition, id: job.id },
@@ -1353,6 +1365,7 @@ export function createDownloadFlow(
     processSyncExtrasRequest,
     resolveAndEnqueue,
     resumeDownload,
+    noteAcceptance,
     syncExtras,
     cancelDownload,
     queue,

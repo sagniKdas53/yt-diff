@@ -1658,6 +1658,33 @@ Deno.test("jobs - a download paused for 14 days is dropped with its partials", a
   }
 });
 
+Deno.test("jobs - a download held for more than 14 days is dropped with its partial files", async () => {
+  await withOneSlot(async (h, [, second, third]) => {
+    write(h.savePath, ["q2.mp4.part", "neighbour.mp4.part"]);
+    assertEquals(h.control.pauseJob(second).outcome, "paused");
+    assertEquals(h.control.pauseJob(third).outcome, "paused");
+    const now = Date.now();
+    const held = [...h.downloads.values()].find((e) => e.id === second)!;
+    held.heldAt = now - 15 * 24 * 3600 * 1000;
+    held.destination = `${h.savePath}/q2.mp4`;
+    assertEquals(await h.control.expirePaused(now), 1);
+    assertEquals(stateOf(h, second), undefined);
+    assertEquals(stateOf(h, third)?.state, "paused", "a fresh hold stays");
+    assertEquals(remaining(h.savePath), ["neighbour.mp4.part"]);
+  });
+});
+
+Deno.test("jobs - new downloads are numbered after a restored job", async () => {
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    h.flow.noteAcceptance(50);
+    const { items } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(items[0].queuePosition, 51);
+  } finally {
+    h.restore();
+  }
+});
+
 Deno.test("jobaction - moves and bulk actions route, and a missing id is not-found", async () => {
   const calls: string[] = [];
   const ok = (id: string, action: string) => ({

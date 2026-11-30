@@ -86,7 +86,9 @@ export function jobsToPersist(
       savePath: entry.savePath,
       fileName: entry.fileName ?? null,
       destination: entry.destination ?? null,
-      pausedAt: now,
+      // A held entry keeps the age of its pause; anything else was running
+      // or waiting, and only stops now.
+      pausedAt: entry.heldAt ?? now,
     });
   }
   return jobs;

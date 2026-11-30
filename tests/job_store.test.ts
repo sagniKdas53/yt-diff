@@ -252,3 +252,10 @@ Deno.test("restart - a failed load never overwrites the saved queue", async () =
   await pipeline.flushJobs();
   assertEquals(saves, 0);
 });
+
+Deno.test("restart - a held download keeps the age of its pause when saved", () => {
+  const [held] = jobsToPersist([running({ heldAt: 1234 }) as never], [], 9999);
+  assertEquals(held.pausedAt, 1234);
+  const [waiting] = jobsToPersist([running() as never], [], 9999);
+  assertEquals(waiting.pausedAt, 9999);
+});

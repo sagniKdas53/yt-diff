@@ -120,6 +120,7 @@ export function createPipelineHandlers(
           status: "pending",
           pausedAt: job.pausedAt ?? now,
         });
+        downloadFlow.noteAcceptance(job.queuePosition);
         restored++;
       }
       const expired = await jobControl.expirePaused(now);
