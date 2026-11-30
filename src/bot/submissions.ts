@@ -311,6 +311,18 @@ export async function enqueue(
     return;
   }
 
+  // Starting another download would collide with the paused one's partial
+  // file, so the answer is where to resume it.
+  if ((enqueued.paused?.length ?? 0) > 0 && enqueued.items.length === 0) {
+    await fail(
+      rt,
+      entry,
+      canonicalUrl,
+      "That video is paused in the download queue; resume it there.",
+    );
+    return;
+  }
+
   // Re-key the pending entry on the URL the pipeline will actually emit.
   if (videoUrl !== canonicalUrl) {
     rt.pending.delete(canonicalUrl);

@@ -37,6 +37,8 @@ export interface BotCoreDependencies {
   ) => Promise<{
     items: { url: string; queuePosition: number }[];
     notIndexed: string[];
+    /** Videos not queued because a download of them is paused. */
+    paused?: string[];
   }>;
   /** The live job views; the drawer reads the same shape off `/queuestatus`. */
   getQueueSnapshot: () => JobView[];

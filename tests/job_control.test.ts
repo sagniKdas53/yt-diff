@@ -5,6 +5,7 @@ import { createDownloadFlow } from "../src/handlers/pipeline/download.ts";
 import {
   createJobControl,
   type JobControl,
+  processJobActionRequest,
 } from "../src/handlers/pipeline/job-control.ts";
 import {
   createListingRuntime,
@@ -125,7 +126,12 @@ function buildHarness(
     streamLines: () => (async function* () {})(),
   };
 
-  const flow = createDownloadFlow(pipelineDeps, downloads, processManager);
+  const flow = createDownloadFlow(pipelineDeps, downloads, processManager, {
+    isPaused: (url) =>
+      [...pausedJobs.values()].some((job) =>
+        job.kind === "download" && job.url === url
+      ),
+  });
   const listingRuntime = createListingRuntime(
     pipelineDeps,
     listings,
@@ -141,6 +147,7 @@ function buildHarness(
       ((job: PausedJob) => resumeListing(listingRuntime, job)),
     abandonListing: (id: string) => listingRuntime.abandon(id),
     safeEmit: pipelineDeps.safeEmit,
+    queue: flow.queue,
   });
 
   let videoUpdates: Record<string, unknown>[] = [];
@@ -1232,4 +1239,270 @@ Deno.test("job-control - emits job-paused and job-resumed socket events", () => 
   } finally {
     h.restore();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Plan 07: the ordered queue, resume to the front, holds, and restarts
+// ---------------------------------------------------------------------------
+
+const URLS = [1, 2, 3].map((n) => `https://www.youtube.com/watch?v=q${n}`);
+
+/**
+ * Runs `fn` with one download slot, through the real flow: the first URL
+ * takes the slot and stays running, the rest wait.
+ */
+async function withOneSlot(
+  fn: (h: Harness, ids: string[]) => Promise<void>,
+  deps: Parameters<typeof buildHarness>[0] = {},
+) {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 1;
+  const h = buildHarness({ installVideoTable: true, ...deps });
+  try {
+    const { items } = await h.flow.resolveAndEnqueue(URLS, "None");
+    await tick();
+    await fn(h, items.map((i) => i.id));
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+}
+
+const stateOf = (h: Harness, id: string) =>
+  h.control.getQueueSnapshot().find((v) => v.id === id);
+
+Deno.test("jobs - cancelling a queued download reports it at once", async () => {
+  await withOneSlot(async (h, [, second]) => {
+    const result = await h.control.cancelJob(second);
+    assertEquals(result.outcome, "cancelled");
+    await tick();
+    // Not when its turn would have come: the first job is still running.
+    const failed = h.emitted.filter((e) => e.event === "download-failed");
+    assertEquals(failed.map((e) => e.payload.url), [URLS[1]]);
+    assertEquals(failed[0].payload.error, "Cancelled before it started");
+    assertEquals(h.flow.queue.order().length, 1);
+  });
+});
+
+Deno.test("jobs - moving a running job is not allowed", async () => {
+  await withOneSlot((h, [first, second, third]) => {
+    assertEquals(stateOf(h, first)?.state, "running");
+    assertEquals(h.control.moveJob(first, "move-up").outcome, "not-allowed");
+    assertEquals(h.control.moveJob("nobody", "move-up").outcome, "not-found");
+
+    // A waiting one moves, and the positions follow the queue.
+    assertEquals(stateOf(h, second)?.queuePosition, 1);
+    assertEquals(h.control.moveJob(third, "move-up").outcome, "moved");
+    assertEquals(stateOf(h, third)?.queuePosition, 1);
+    assertEquals(stateOf(h, second)?.queuePosition, 2);
+    assertEquals(
+      h.control.moveJob(third, "move-top").outcome,
+      "not-allowed",
+      "already first",
+    );
+    return Promise.resolve();
+  });
+});
+
+Deno.test("jobs - a resumed download starts before queued ones", async () => {
+  await withOneSlot(async (h, [first, second, third]) => {
+    assertEquals(h.control.pauseJob(first).outcome, "paused");
+    await tick();
+    // The slot it gave up went to the next in line.
+    assertEquals(stateOf(h, second)?.state, "running");
+
+    assertEquals(h.control.resumeJob(first).outcome, "resumed");
+    await tick();
+    assertEquals(h.flow.queue.order(), [first, third]);
+  });
+});
+
+Deno.test("jobs - a resume doesn't stop the running download", async () => {
+  const spawned: ReturnType<typeof pendingProcess>[] = [];
+  await withOneSlot(async (h, [first, second]) => {
+    h.control.pauseJob(first);
+    await tick();
+    const running = spawned.at(-1)!;
+    h.control.resumeJob(first);
+    await tick();
+    assertEquals(running.killed, false);
+    assertEquals(stateOf(h, second)?.state, "running");
+    assertEquals(stateOf(h, first)?.state, "queued");
+  }, {
+    spawnPythonProcess: () => {
+      const p = pendingProcess();
+      spawned.push(p);
+      return p;
+    },
+  });
+});
+
+Deno.test("jobs - with one slot busy, a resumed job reports position 1", async () => {
+  await withOneSlot(async (h, [first]) => {
+    h.control.pauseJob(first);
+    await tick();
+    h.control.resumeJob(first);
+    // Before and after it has joined the line.
+    assertEquals(stateOf(h, first)?.queuePosition, 1);
+    await tick();
+    assertEquals(stateOf(h, first)?.queuePosition, 1);
+  });
+});
+
+Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  // A process that takes its time to exit after SIGTERM.
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const slow = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    assertEquals(spawns, 1);
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    await tick();
+    // A free slot, and still no second yt-dlp on the same .part.
+    assertEquals(spawns, 1);
+    assertEquals(stateOf(h, job.id)?.state, "queued");
+    exit.resolve({ success: false, code: 143, signal: "SIGTERM" });
+    await tick();
+    await tick();
+    assertEquals(spawns, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
+Deno.test("jobs - a paused video isn't queued again; the answer is to resume it", async () => {
+  await withOneSlot(async (h, [first]) => {
+    h.control.pauseJob(first);
+    const again = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(again.items, []);
+    assertEquals(again.paused, [URLS[0]]);
+    assert(h.pausedJobs.has(first), "the paused job is still there");
+  });
+});
+
+Deno.test("jobs - pause on a queued job holds it in place, and resume releases it", async () => {
+  await withOneSlot(async (h, [first, second, third]) => {
+    assertEquals(h.control.pauseJob(second).outcome, "paused");
+    assertEquals(stateOf(h, second)?.state, "paused");
+    assertEquals(stateOf(h, third)?.queuePosition, 1);
+    assertEquals(h.control.pauseJob(second).outcome, "not-allowed");
+
+    // The running job finishes its slot: the held one is skipped.
+    h.control.pauseJob(first);
+    await tick();
+    assertEquals(stateOf(h, third)?.state, "running");
+    assertEquals(stateOf(h, second)?.state, "paused");
+
+    assertEquals(h.control.resumeJob(second).outcome, "resumed");
+    assertEquals(stateOf(h, second)?.state, "queued");
+  });
+});
+
+Deno.test("jobs - pause all and resume all", async () => {
+  await withOneSlot(async (h, [first, second, third]) => {
+    const paused = h.control.pauseAll();
+    assertEquals(paused.count, 3);
+    await tick();
+    const states = () =>
+      [first, second, third].map((id) => stateOf(h, id)?.state);
+    assertEquals(states(), ["paused", "paused", "paused"]);
+
+    const resumed = await h.control.resumeAll();
+    assertEquals(resumed.count, 3);
+    await tick();
+    await tick();
+    // The first one, paused while running, is back at the front and starts.
+    assertEquals(stateOf(h, first)?.state, "running");
+    assertEquals(stateOf(h, second)?.state, "queued");
+    assertEquals(stateOf(h, third)?.state, "queued");
+  });
+});
+
+Deno.test("jobs - a download paused for 14 days is dropped with its partials", async () => {
+  const h = buildHarness();
+  try {
+    write(h.savePath, [`${FILE_NAME}.part`, "neighbour.mp4.part"]);
+    const now = Date.now();
+    h.pausedJobs.set(
+      "old",
+      pausedDownload({
+        id: "old",
+        savePath: h.savePath,
+        fileName: FILE_NAME,
+        pausedAt: now - 15 * 24 * 3600 * 1000,
+      }),
+    );
+    h.pausedJobs.set(
+      "fresh",
+      pausedDownload({
+        id: "fresh",
+        url: URLS[1],
+        savePath: h.savePath,
+        fileName: "fresh.mp4",
+        pausedAt: now - 24 * 3600 * 1000,
+      }),
+    );
+    assertEquals(await h.control.expirePaused(now), 1);
+    assertEquals([...h.pausedJobs.keys()], ["fresh"]);
+    assertEquals(remaining(h.savePath), ["neighbour.mp4.part"]);
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("jobaction - moves and bulk actions route, and a missing id is not-found", async () => {
+  const calls: string[] = [];
+  const ok = (id: string, action: string) => ({
+    id,
+    action,
+    outcome: "moved",
+    partialDeleted: null,
+  });
+  const handlers = {
+    pauseJob: () => ok("", "pause") as never,
+    resumeJob: () => ok("", "resume") as never,
+    cancelJob: () => Promise.resolve(ok("", "cancel") as never),
+    moveJob: (id: string, action: string) => {
+      calls.push(`${action}:${id}`);
+      return ok(id, action) as never;
+    },
+    pauseAll: () => {
+      calls.push("pause-all");
+      return { ...ok("*", "pause-all"), count: 2 } as never;
+    },
+    resumeAll: () => Promise.resolve(ok("*", "resume-all") as never),
+  };
+  const answer = async (body: Record<string, unknown>) => {
+    let text = "";
+    await processJobActionRequest(handlers, body as never, {
+      headersSent: false,
+      setHeader: () => {},
+      writeHead: () => {},
+      write: () => {},
+      end: (chunk?: string | Uint8Array) => {
+        text = typeof chunk === "string"
+          ? chunk
+          : new TextDecoder().decode(chunk);
+      },
+    } as never);
+    return JSON.parse(text);
+  };
+  assertEquals(
+    (await answer({ id: "j", action: "move-down" })).outcome,
+    "moved",
+  );
+  assertEquals((await answer({ action: "pause-all" })).count, 2);
+  assertEquals((await answer({ action: "pause" })).outcome, "not-found");
+  assertEquals(calls, ["move-down:j", "pause-all"]);
 });

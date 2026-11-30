@@ -454,6 +454,11 @@ export interface JobView {
   itemsIndexed: number | null;
   /** When the job was first accepted; epoch ms. */
   startedAt: number;
+  /**
+   * Downloads only: a queued job you paused. It keeps its place in line and
+   * reports as paused, and Resume lets it start from where it stands.
+   */
+  held?: boolean;
 }
 
 /**
@@ -465,6 +470,12 @@ export interface JobView {
  */
 export interface PausedJob extends JobIdentity {
   kind: JobKind;
+  /**
+   * When it was paused; epoch ms. A paused download is dropped, with its
+   * partial files, after PAUSED_JOB_TTL_MS. Absent on jobs paused before this
+   * field existed, which are treated as paused now.
+   */
+  pausedAt?: number;
   /** What resume re-enqueues: a `DownloadItem` or a `ListingItem`. */
   item: DownloadItem | ListingItem;
   /** Downloads: where the partial files for this job are. */
@@ -485,12 +496,28 @@ export interface PausedJob extends JobIdentity {
 }
 
 /** What a caller can ask of a job, and nothing else. */
-export type JobAction = "pause" | "resume" | "cancel";
+/** Moves a queued download within the waiting line. */
+export type JobMoveAction =
+  | "move-up"
+  | "move-down"
+  | "move-top"
+  | "move-bottom";
+
+/** Every download at once: running ones pause, queued ones are held. */
+export type JobBulkAction = "pause-all" | "resume-all";
+
+export type JobAction =
+  | "pause"
+  | "resume"
+  | "cancel"
+  | JobMoveAction
+  | JobBulkAction;
 
 export type JobActionOutcome =
   | "paused"
   | "resumed"
   | "cancelled"
+  | "moved"
   | "not-allowed"
   | "not-found";
 
@@ -503,12 +530,18 @@ export interface JobActionResult {
   partialDeleted: boolean | null;
   /** One sentence for the user when the outcome is not the happy path. */
   detail?: string;
+  /** Bulk actions only: how many jobs it changed. */
+  count?: number;
 }
 
 export interface JobActionRequestBody {
-  id: string;
+  /** Required for one job; ignored by pause-all and resume-all. */
+  id?: string;
   action: JobAction;
 }
+
+/** How long a paused download is kept before it and its partials are dropped. */
+export const PAUSED_JOB_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface DownloadResult {
   url: string;
