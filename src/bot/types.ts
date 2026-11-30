@@ -39,7 +39,16 @@ export interface BotAdapter {
   readonly maxUploadBytes: number;
   start(onMessage: (message: IncomingMessage) => Promise<void>): Promise<void>;
   stop(): Promise<void>;
-  sendText(to: DeliveryTarget, text: string): Promise<MessageRef>;
+  /**
+   * `silent` delivers the message without a sound or a banner (Telegram's
+   * `disable_notification`). The bot is silent by default and notifies only
+   * when the message needs you: see `reply` in replies.ts.
+   */
+  sendText(
+    to: DeliveryTarget,
+    text: string,
+    options?: { silent?: boolean },
+  ): Promise<MessageRef>;
   editText(ref: MessageRef, text: string): Promise<void>;
   sendFile(
     to: DeliveryTarget,

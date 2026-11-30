@@ -17,7 +17,9 @@ export const TELEGRAM_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1000;
  * How stale the heartbeat has to be before a boot counts as an outage.
  *
  * The heartbeat is stamped once a minute, so a gap longer than this is not
- * scheduling jitter.
+ * scheduling jitter. An outage is only *announced* when it also outlasted
+ * Telegram's retention window (see `runBootRecovery`): a shorter one lost
+ * nothing, and the work in flight simply carries on.
  */
 export const OUTAGE_AFTER_MS = 5 * 60 * 1000;
 
@@ -110,8 +112,19 @@ export async function runBootRecovery(
   const summary: RecoverySummary = { announcedChats: 0, resumed: 0 };
   const lastSeenAt = await store.getLastSeenAt();
 
-  if (lastSeenAt && now.getTime() - lastSeenAt.getTime() > OUTAGE_AFTER_MS) {
+  const gapMs = lastSeenAt ? now.getTime() - lastSeenAt.getTime() : 0;
+  if (lastSeenAt && gapMs > TELEGRAM_UPDATE_RETENTION_MS) {
+    // Only now is there something you need to do: messages from before the
+    // cutoff never reached the bot, and only a resend gets them back.
     summary.announcedChats = await announceOutage(rt, store, lastSeenAt, now);
+  } else if (lastSeenAt && gapMs > OUTAGE_AFTER_MS) {
+    // Every message sent during the gap is still queued at Telegram and is
+    // being replayed, so a notice would only say "nothing happened". Logged,
+    // not sent.
+    logger.info("Recovered from a short outage; nothing was lost", {
+      lastSeenAt: lastSeenAt.toISOString(),
+      now: now.toISOString(),
+    });
   } else if (!lastSeenAt) {
     logger.info("No previous bot heartbeat; skipping outage notice", {});
   }
@@ -195,11 +208,9 @@ async function replayPage(
       chatId: row.chatId,
     };
     try {
-      await reply(
-        adapter,
-        target,
-        "Picking up where I left off — this one was still in flight when I restarted.",
-      );
+      // No "picking up where I left off" message: the replay sends its own
+      // silent acknowledgement and then the result, which is all the chat
+      // needs to know.
       await handleSubmission(
         rt,
         adapter,
@@ -257,6 +268,7 @@ async function announceOutage(
         adapter,
         { platform: chat.platform, chatId: chat.chatId },
         notice,
+        { notify: true },
       );
       announced++;
     } catch (error) {
