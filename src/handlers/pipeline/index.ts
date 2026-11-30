@@ -50,9 +50,12 @@ export function createPipelineHandlers(
   // While the saved queue is loading, a save would write the store before it
   // has been read and lose what the last run kept. The restore saves once
   // when it is done, with everything in it.
+  // A failed load leaves saving off for the rest of the run: writing the
+  // in-memory queue then would replace saved jobs nobody has read yet.
   let restoring = false;
+  let restoreFailed = false;
   const onJobsChanged = () => {
-    if (!restoring) persister?.schedule();
+    if (!restoring && !restoreFailed) persister?.schedule();
   };
 
   const processManager = createProcessManager(downloadProcesses, listProcesses);
@@ -97,8 +100,10 @@ export function createPipelineHandlers(
     if (!options.jobStore) return 0;
     let restored = 0;
     restoring = true;
+    let loaded = false;
     try {
       const saved = await options.jobStore.load();
+      loaded = true;
       const now = Date.now();
       // Read after the load: these are the downloads asked for while it ran.
       // Bringing a saved copy back beside one would leave two jobs on one
@@ -124,9 +129,14 @@ export function createPipelineHandlers(
       });
       restored -= expired;
     } catch (error) {
-      logger.error("Could not restore the saved download queue", {
-        error: (error as Error).message,
-      });
+      // Only an unread store is at risk; once it was read, saving is safe.
+      restoreFailed = !loaded;
+      logger.error(
+        loaded
+          ? "Could not finish restoring the saved download queue"
+          : "Could not read the saved download queue; not saving it this run, so the saved copy is kept",
+        { error: (error as Error).message },
+      );
     } finally {
       restoring = false;
     }
@@ -220,7 +230,10 @@ export function createPipelineHandlers(
     restoreJobs,
     startPausedExpiry,
     /** Writes the queue now, for a clean shutdown. */
-    flushJobs: () => persister?.flush() ?? Promise.resolve(),
+    flushJobs: () =>
+      restoring || restoreFailed
+        ? Promise.resolve()
+        : persister?.flush() ?? Promise.resolve(),
     syncExtras: downloadFlow.syncExtras,
     getListingQueueDepth: () => getListingQueueDepth(listingRuntime),
   };

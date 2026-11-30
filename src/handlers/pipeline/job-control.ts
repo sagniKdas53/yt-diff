@@ -934,8 +934,20 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     id: string,
     process: NonNullable<ProcessLike["spawnedProcess"]>,
   ) {
+    // The bounded wait gives up after SIGKILL so a cancel can answer, but a
+    // resume must not start a second yt-dlp on a .part the old one may still
+    // hold, so this barrier lasts until the status itself settles.
+    const status = (process as { status?: Promise<Deno.CommandStatus> })
+      .status;
     const exited: Promise<void> = awaitExit(id, process).then(
-      () => undefined,
+      async (confirmed) => {
+        if (confirmed || !status) return;
+        logger.warn("Holding a resume until the paused yt-dlp has exited", {
+          id,
+          url,
+        });
+        await status.then(() => undefined, () => undefined);
+      },
       () => undefined,
     );
     retiringDownloads.set(url, exited);

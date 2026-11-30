@@ -223,3 +223,32 @@ Deno.test("restart - a download asked for while the queue loads wins over its sa
   await pipeline.flushJobs();
   assertEquals(saves.at(-1)!.map((j) => j.id).sort(), ["live", "p2"]);
 });
+
+Deno.test("restart - a failed load never overwrites the saved queue", async () => {
+  let saves = 0;
+  const store: JobStore = {
+    load: () => Promise.reject(new Error("valkey down")),
+    save: () => {
+      saves++;
+      return Promise.resolve();
+    },
+  };
+  const pipeline = createPipelineHandlers(stubDeps, { jobStore: store });
+  assertEquals(await pipeline.restoreJobs(), 0);
+  // A change after the failed load: still nothing is written over the store.
+  pipeline.downloadProcesses.set(
+    "k",
+    running({
+      spawnedProcess: {
+        pid: 1,
+        kill: () => true,
+        status: Promise.resolve({ success: false, code: 143, signal: null }),
+      } as never,
+    }) as never,
+  );
+  assertEquals(pipeline.pauseJob("r1").outcome, "paused");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  // Nor on shutdown.
+  await pipeline.flushJobs();
+  assertEquals(saves, 0);
+});

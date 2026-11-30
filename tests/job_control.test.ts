@@ -1401,6 +1401,43 @@ Deno.test("jobs - resume all keeps the order when paused runs exit out of order"
   }
 });
 
+Deno.test("jobs - a resume waits past the SIGKILL until the old yt-dlp is gone", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  // Ignores SIGTERM, and is still exiting when the grace period runs out.
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const stubborn = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({
+    installVideoTable: true,
+    spawnPythonProcess: stubborn,
+  });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    // Past the 3 s grace period, when SIGKILL has been sent.
+    await new Promise((resolve) => setTimeout(resolve, 3_300));
+    assertEquals(
+      spawns,
+      1,
+      "no second yt-dlp while the first may hold the .part",
+    );
+    exit.resolve({ success: false, code: 137, signal: "SIGKILL" });
+    await tick();
+    await tick();
+    assertEquals(spawns, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
 Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;
