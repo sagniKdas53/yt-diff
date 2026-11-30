@@ -281,6 +281,21 @@ export function createDbFilingStore(): FilingStore {
       return withPlaylistCreateLock(() =>
         sequelize.transaction(async (transaction) => {
           const replacements = { autoUrl, playlistUrl };
+          // A video you took out of the auto channel since the last sweep has
+          // an unlocked row and no mapping left. The sweep would lock it into
+          // Archive; retargeting it at the real playlist first would hide the
+          // removal whenever that playlist already holds the video, so lock it
+          // here the way the sweep would.
+          await sequelize.query(
+            `UPDATE video_filing f
+             SET "locked" = true, "placement" = 'archive', "playlistUrl" = NULL,
+                 "updatedAt" = NOW()
+             WHERE f."playlistUrl" = :autoUrl AND NOT f."locked"
+               AND NOT EXISTS (SELECT 1 FROM playlist_video_mappings m
+                               WHERE m."playlistUrl" = :autoUrl
+                                 AND m."videoUrl" = f."videoUrl")`,
+            { replacements, transaction },
+          );
           // A locked video was taken out by you, and a video the real
           // playlist already holds needs no second mapping: neither moves.
           await sequelize.query(

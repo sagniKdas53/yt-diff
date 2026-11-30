@@ -540,6 +540,46 @@ dbTest("filing - a locked video isn't moved by a fold", async () => {
   });
 });
 
+dbTest(
+  "filing - a removal just before a fold is kept, even when the real playlist has the video",
+  async () => {
+    await sweep();
+    const [removed] = await autoVideos();
+    // You took a video out of the job's channel, and no sweep has run since:
+    // its filing row is still unlocked and still points at the channel.
+    await sequelize.query(
+      `DELETE FROM playlist_video_mappings
+       WHERE "playlistUrl" = ${quote(YT_AUTO)} AND "videoUrl" = ${
+        quote(removed)
+      }`,
+    );
+    await addRealChannel();
+    // The real playlist already holds that video on its own.
+    await sequelize.query(
+      `INSERT INTO playlist_video_mappings (id, "videoUrl", "playlistUrl",
+         "positionInPlaylist", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid(), ${quote(removed)}, ${quote(YT_REAL)}, 9,
+         now(), now())`,
+    );
+
+    const summary = await sweep();
+    assertEquals(summary.folded, 1);
+    const [row] = await rows<
+      { locked: boolean; placement: string; playlistUrl: string | null }
+    >(
+      `SELECT locked, placement, "playlistUrl" FROM video_filing
+       WHERE "videoUrl" = ${quote(removed)}`,
+    );
+    // Locked into Archive, as the sweep would have, and not quietly filed
+    // into the real playlist where the existing mapping would hide it.
+    assertEquals(row, {
+      locked: true,
+      placement: "archive",
+      playlistUrl: null,
+    });
+  },
+);
+
 dbTest("filing - undo after a fold removes the moved mappings", async () => {
   await sweep();
   await addRealChannel();
