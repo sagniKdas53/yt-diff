@@ -1714,6 +1714,41 @@ Deno.test("jobs - a download paused for 14 days is dropped with its partials", a
   }
 });
 
+Deno.test("jobs - expiry skips a job resumed while an earlier one was being deleted", async () => {
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    const now = Date.now();
+    const old = now - 15 * 24 * 3600 * 1000;
+    write(h.savePath, [`${FILE_NAME}.part`, "b.mp4.part"]);
+    h.pausedJobs.set(
+      "a",
+      pausedDownload({
+        id: "a",
+        savePath: h.savePath,
+        fileName: FILE_NAME,
+        pausedAt: old,
+      }),
+    );
+    h.pausedJobs.set(
+      "b",
+      pausedDownload({
+        id: "b",
+        url: URLS[1],
+        savePath: h.savePath,
+        fileName: "b.mp4",
+        pausedAt: old,
+      }),
+    );
+    const expiring = h.control.expirePaused(now);
+    // Expiry is awaiting the disk for "a" now; "b" resumes in that window.
+    h.pausedJobs.delete("b");
+    assertEquals(await expiring, 1);
+    assertEquals(remaining(h.savePath), ["b.mp4.part"]);
+  } finally {
+    h.restore();
+  }
+});
+
 Deno.test("cancel - a resume still waiting on the old yt-dlp deletes only after it exits", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;

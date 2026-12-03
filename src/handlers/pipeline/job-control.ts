@@ -1072,6 +1072,10 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       if (job.kind !== "download") continue;
       const pausedAt = job.pausedAt ?? now;
       if (now - pausedAt < PAUSED_JOB_TTL_MS) continue;
+      // The list is a snapshot, and each delete below awaits the disk: a job
+      // resumed (or re-paused) in the meantime is not this record any more,
+      // and its files belong to the run that has them now.
+      if (pausedJobs.get(job.id) !== job) continue;
       pausedJobs.delete(job.id);
       await deletePartials(job.id, job);
       dropped++;
