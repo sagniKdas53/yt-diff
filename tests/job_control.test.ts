@@ -1503,6 +1503,16 @@ Deno.test("jobs - a resumed download's own output path replaces the carried one"
   let spawned = 0;
   const h = buildHarness({
     installVideoTable: true,
+    streamTextChunks: (stream) =>
+      (async function* () {
+        const reader = stream.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          yield decoder.decode(value);
+        }
+      })(),
     spawnPythonProcess: () => {
       const line = `filePath:${paths[Math.min(spawned++, 1)]}\n`;
       return {
