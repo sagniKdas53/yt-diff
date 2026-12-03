@@ -77,8 +77,8 @@ merge goes into a GitHub issue.
 - yt-diff-react#145: the last fixes (`d63901b`).
 
 Codex **did** review the last commit of #148 (`585cd7c`), but its two findings
-landed a minute after the merge and have no fix yet. Both are P2 races in the
-download queue:
+landed a minute after the merge and have no fix yet. They are filed as #152.
+Both are P2 races in the download queue:
 
 - **Restored downloads aren't deduplicated against newly paused URLs.** A
   download accepted during a slow restore and paused before `load()` resolves
