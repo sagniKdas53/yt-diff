@@ -1812,6 +1812,35 @@ Deno.test("jobs - expiry skips a job resumed while an earlier one was being dele
   }
 });
 
+Deno.test("jobs - an expiring download keeps its URL reserved until its files are gone", async () => {
+  const h = buildHarness({ installVideoTable: true });
+  try {
+    const now = Date.now();
+    write(h.savePath, [`${FILE_NAME}.part`]);
+    h.pausedJobs.set(
+      "a",
+      pausedDownload({
+        id: "a",
+        url: URLS[0],
+        savePath: h.savePath,
+        fileName: FILE_NAME,
+        pausedAt: now - 15 * 24 * 3600 * 1000,
+      }),
+    );
+    const expiring = h.control.expirePaused(now);
+    // The delete is in flight: a new request and a resume are both refused.
+    const again = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(again.items, []);
+    assertEquals(again.paused, [URLS[0]]);
+    assertEquals(h.control.resumeJob("a").outcome, "not-allowed");
+    assertEquals(await expiring, 1);
+    assertEquals(h.pausedJobs.has("a"), false);
+    assertEquals(remaining(h.savePath), []);
+  } finally {
+    h.restore();
+  }
+});
+
 Deno.test("cancel - a resume still waiting on the old yt-dlp deletes only after it exits", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;

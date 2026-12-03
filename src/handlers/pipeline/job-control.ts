@@ -390,6 +390,13 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
    * leave when the wait ends, one way or the other.
    */
   const deferredResumes = new Map<string, PausedJob>();
+  /**
+   * Paused downloads whose partial files expiry is deleting. They stay in
+   * `pausedJobs` until the delete is done, so a new request for the same
+   * video is still turned away and can't open a `.part` about to be removed;
+   * this keeps them from being resumed in that window.
+   */
+  const expiring = new Set<string>();
 
   /**
    * True when something else already holds this listing's single-flight key.
@@ -678,6 +685,13 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
    * gone stale.
    */
   function resumeJob(id: string): JobActionResult {
+    if (expiring.has(id)) {
+      return notAllowed(
+        id,
+        "resume",
+        "That download was paused too long and is being removed.",
+      );
+    }
     const job = pausedJobs.get(id);
     if (!job) {
       if (queue?.unhold(id)) {
@@ -1117,8 +1131,15 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       // resumed (or re-paused) in the meantime is not this record any more,
       // and its files belong to the run that has them now.
       if (pausedJobs.get(job.id) !== job) continue;
-      pausedJobs.delete(job.id);
-      await deletePartials(job.id, job);
+      // Removed only once its files are gone: until then the record is what
+      // keeps a new request for this video from writing the same `.part`.
+      expiring.add(job.id);
+      try {
+        await deletePartials(job.id, job);
+      } finally {
+        expiring.delete(job.id);
+        if (pausedJobs.get(job.id) === job) pausedJobs.delete(job.id);
+      }
       dropped++;
       logger.info("Dropped a download paused for too long", {
         id: job.id,
