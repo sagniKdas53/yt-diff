@@ -64,10 +64,13 @@ export function createPipelineHandlers(
     downloadProcesses,
     processManager,
     {
+      // A video still being cleaned up after a cancel counts too: a new
+      // request now would write the `.part` that cleanup is about to delete.
+      // Read when called, after jobControl below exists.
       isPaused: (url) =>
         Array.from(pausedJobs.values()).some((job) =>
           job.kind === "download" && job.url === url
-        ),
+        ) || jobControl.isReserved(url),
       onJobsChanged,
     },
   );

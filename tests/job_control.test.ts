@@ -129,10 +129,11 @@ function buildHarness(
   };
 
   const flow = createDownloadFlow(pipelineDeps, downloads, processManager, {
+    // As the pipeline wires it: a video still being cleaned up counts too.
     isPaused: (url) =>
       [...pausedJobs.values()].some((job) =>
         job.kind === "download" && job.url === url
-      ),
+      ) || control.isReserved(url),
     onJobsChanged: deps.onJobsChanged,
   });
   const listingRuntime = createListingRuntime(
@@ -1665,6 +1666,44 @@ Deno.test("jobs - a video paused while a request is being looked up is not queue
     );
   } finally {
     videoTable.findOne = stubbed;
+    h.restore();
+  }
+});
+
+Deno.test("cancel - a video stays reserved until a cancelled resume's partial is gone", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const slow = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    const running = [...h.downloads.values()].find((e) => e.id === job.id)!;
+    running.destination = `${h.savePath}/q1.mp4`;
+    write(h.savePath, ["q1.mp4.part"]);
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    await tick();
+    const cancelling = h.control.cancelJob(job.id);
+    await tick();
+    // The old run has not exited, so its partial is not deleted yet: a new
+    // request for the video now would write the file about to be removed.
+    const again = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(again.items, []);
+    assertEquals(again.paused, [URLS[0]]);
+    exit.resolve({ success: false, code: 143, signal: "SIGTERM" });
+    assertEquals((await cancelling).partialDeleted, true);
+    assertEquals(h.control.isReserved(URLS[0]), false);
+    const later = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(later.items.length, 1, "free again once cleanup is done");
+  } finally {
+    config.queue.maxDownloads = before;
     h.restore();
   }
 });

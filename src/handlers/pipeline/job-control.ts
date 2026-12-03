@@ -296,6 +296,12 @@ export interface JobControlDependencies {
 export interface JobControl {
   /** The downloads `/queuestatus` reports as `queue`. */
   getQueueSnapshot: () => JobView[];
+  /**
+   * True while a cancel or expiry is still deleting this video's partial
+   * files. A new request for it must wait, or it opens a `.part` that is
+   * about to be removed under it.
+   */
+  isReserved: (url: string) => boolean;
   /** The playlist listings `/queuestatus` reports as `listings`. */
   getListingSnapshot: () => JobView[];
   pauseJob: (id: string) => JobActionResult;
@@ -397,6 +403,22 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
    * this keeps them from being resumed in that window.
    */
   const expiring = new Set<string>();
+  /** Videos whose partial files a cancel or expiry is deleting; see isReserved. */
+  const cleaning = new Map<string, number>();
+  function reserve(url: string): () => void {
+    cleaning.set(url, (cleaning.get(url) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (cleaning.get(url) ?? 1) - 1;
+      if (left > 0) cleaning.set(url, left);
+      else cleaning.delete(url);
+    };
+  }
+  function isReserved(url: string): boolean {
+    return cleaning.has(url);
+  }
 
   /**
    * True when something else already holds this listing's single-flight key.
@@ -869,6 +891,9 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       const { key, entry } = download;
 
       if (!entry.spawnedProcess) {
+        // Reserved before the entry goes, so no new request for the video
+        // slips in while the old run's partial is still to be deleted.
+        const release = entry.destination ? reserve(entry.url) : undefined;
         // The flag is what the download reads when its slot finally comes
         // round; without it a dropped request would still go on to start.
         entry.cancelled = true;
@@ -883,8 +908,12 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
         if (entry.destination) {
           // The run it was paused from may still be exiting with the .part
           // open; deleting under it is how a cancelled partial grows back.
-          await retiringDownloads.get(entry.url);
-          return await cancelledDownload(id, pausedDownload(entry));
+          try {
+            await retiringDownloads.get(entry.url);
+            return await cancelledDownload(id, pausedDownload(entry));
+          } finally {
+            release?.();
+          }
         }
         logger.info("Dropped a queued download; nothing to delete", {
           id,
@@ -899,26 +928,44 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       }
 
       const job = pausedDownload(entry);
-      downloadProcesses.delete(key);
-      terminate(entry.id, entry.spawnedProcess);
-      if (!await awaitExit(entry.id, entry.spawnedProcess)) {
-        // Not deleted on purpose. The process was sent SIGKILL and has not been
-        // seen to leave, so it may still hold the partial open — and deleting
-        // under an open handle is how a cancelled download grows its .part
-        // back. The job is stopped either way; what is unconfirmed is whether
-        // the bytes are gone, which is what this says.
-        return {
-          id,
-          action: "cancel",
-          outcome: "cancelled",
-          partialDeleted: false,
-          detail:
-            "That job was stopped, but it did not confirm it had exited, so its partial file was left where it was.",
-        };
+      const release = reserve(entry.url);
+      try {
+        downloadProcesses.delete(key);
+        terminate(entry.id, entry.spawnedProcess);
+        return await cancelRunning(id, entry, job);
+      } finally {
+        release();
       }
-      return await cancelledDownload(id, job);
     }
+    return await cancelOther(id);
+  }
 
+  /** The rest of cancelling a running download, once it has been signalled. */
+  async function cancelRunning(
+    id: string,
+    entry: DownloadProcessEntry,
+    job: PausedJob,
+  ): Promise<JobActionResult> {
+    if (!await awaitExit(entry.id, entry.spawnedProcess!)) {
+      // Not deleted on purpose. The process was sent SIGKILL and has not been
+      // seen to leave, so it may still hold the partial open — and deleting
+      // under an open handle is how a cancelled download grows its .part
+      // back. The job is stopped either way; what is unconfirmed is whether
+      // the bytes are gone, which is what this says.
+      return {
+        id,
+        action: "cancel",
+        outcome: "cancelled",
+        partialDeleted: false,
+        detail:
+          "That job was stopped, but it did not confirm it had exited, so its partial file was left where it was.",
+      };
+    }
+    return await cancelledDownload(id, job);
+  }
+
+  /** Cancels a listing, a paused job or a deferred resume. */
+  async function cancelOther(id: string): Promise<JobActionResult> {
     const listing = findById(listProcesses, id);
     if (listing) {
       const { key, entry } = listing;
@@ -960,7 +1007,12 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
           partialDeleted: false,
         };
       }
-      return await cancelledDownload(id, paused);
+      const release = reserve(paused.url);
+      try {
+        return await cancelledDownload(id, paused);
+      } finally {
+        release();
+      }
     }
 
     const deferred = deferredResumes.get(id);
@@ -1196,6 +1248,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     moveJob,
     pauseAll,
     resumeAll,
+    isReserved,
     expirePaused,
   };
 }
