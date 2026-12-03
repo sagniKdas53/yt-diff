@@ -4,6 +4,8 @@ import { readdir, rm } from "../../utils/fs.ts";
 import { json } from "../../utils/http.ts";
 import { basename, dirname, join } from "../../utils/path.ts";
 import type { ListingRuntime } from "./listing.ts";
+import type { DownloadQueue, QueueMove } from "./download-queue.ts";
+import { PAUSED_JOB_TTL_MS } from "./types.ts";
 import type {
   DownloadProcessEntry,
   JobAction,
@@ -11,6 +13,7 @@ import type {
   JobActionResult,
   JobIdentity,
   JobKind,
+  JobMoveAction,
   JobState,
   JobView,
   ListingProcessEntry,
@@ -122,8 +125,17 @@ function snapshot(
   kind: JobKind,
   pausedJobs: Map<string, PausedJob>,
   resuming: Iterable<PausedJob> = [],
+  queue?: DownloadQueue,
 ): JobView[] {
-  const views = Array.from(entries, (entry) => jobView(entry, kind));
+  const views = Array.from(entries, (entry) => {
+    const view = jobView(entry, kind);
+    // A queued download you paused is still in line, holding its place; one
+    // paused while waiting to rejoin it will join held.
+    const waiting = entry as Partial<DownloadProcessEntry>;
+    const held = queue?.isHeld(entry.id) ||
+      (waiting.awaitingExit === true && waiting.heldAt !== undefined);
+    return held ? { ...view, state: "paused" as const, held: true } : view;
+  });
   for (const job of pausedJobs.values()) {
     if (job.kind === kind) {
       views.push(jobView(job, kind));
@@ -137,7 +149,31 @@ function snapshot(
     // button — and only a Cancel button — on it.
     views.push({ ...jobView(job, kind), state: "queued" });
   }
-  return numberQueued(views);
+  return queue ? numberByQueue(views, queue.order()) : numberQueued(views);
+}
+
+/**
+ * Numbers waiting downloads by their place in the queue, which a move can
+ * change, instead of by when they were accepted. A job registered but not in
+ * the line yet (a resume waiting for its old run to exit) goes first, since
+ * it joins at the front.
+ */
+function numberByQueue(views: JobView[], order: string[]): JobView[] {
+  const place = new Map(order.map((id, index) => [id, index]));
+  const rank = (view: JobView) => place.get(view.id) ?? -1;
+  // Two separate sorts, each over one consistent key. One comparator that
+  // used the line for queued pairs and acceptance for every other pair was
+  // not transitive: a held job between two waiting ones could leave them
+  // numbered in acceptance order after a move.
+  const working = views
+    .filter((view) => view.state !== "queued")
+    .sort((a, b) => a.queuePosition - b.queuePosition)
+    .map((view) => ({ ...view, queuePosition: 0 }));
+  const waiting = views
+    .filter((view) => view.state === "queued")
+    .sort((a, b) => rank(a) - rank(b) || a.queuePosition - b.queuePosition)
+    .map((view, index) => ({ ...view, queuePosition: index + 1 }));
+  return [...working, ...waiting];
 }
 
 /**
@@ -224,8 +260,18 @@ export interface JobControlDependencies {
   listingRuntime: ListingRuntime;
   /** Jobs stopped on request, and the state they are waiting in. */
   pausedJobs: Map<string, PausedJob>;
-  /** Re-enters the download queue under a paused job's own id. */
-  resumeDownload: (job: PausedJob) => void;
+  /**
+   * Re-enters the download queue under a paused job's own id, at the front.
+   * `after` is the paused run's exit, which the resume waits for.
+   */
+  resumeDownload: (job: PausedJob, options?: { after?: Promise<void> }) => void;
+  /**
+   * The ordered line of waiting downloads. Optional so a harness without one
+   * keeps the old behaviour: no moves, no holds, positions by acceptance.
+   */
+  queue?: DownloadQueue;
+  /** Called after any change to queued or paused jobs, for persisting them. */
+  onJobsChanged?: () => void;
   /**
    * Re-runs a paused listing under its own id.
    *
@@ -250,11 +296,28 @@ export interface JobControlDependencies {
 export interface JobControl {
   /** The downloads `/queuestatus` reports as `queue`. */
   getQueueSnapshot: () => JobView[];
+  /**
+   * True while a cancel or expiry is still deleting this video's partial
+   * files. A new request for it must wait, or it opens a `.part` that is
+   * about to be removed under it.
+   */
+  isReserved: (url: string) => boolean;
   /** The playlist listings `/queuestatus` reports as `listings`. */
   getListingSnapshot: () => JobView[];
   pauseJob: (id: string) => JobActionResult;
   resumeJob: (id: string) => JobActionResult;
   cancelJob: (id: string) => Promise<JobActionResult>;
+  /** Moves a queued download within the line. */
+  moveJob: (id: string, action: JobMoveAction) => JobActionResult;
+  /** Pauses every running download and holds every queued one. */
+  pauseAll: () => JobActionResult;
+  /** Resumes every paused download and releases every held one. */
+  resumeAll: () => Promise<JobActionResult>;
+  /**
+   * Drops paused downloads older than PAUSED_JOB_TTL_MS, and their partial
+   * files. Returns how many went.
+   */
+  expirePaused: (now?: number) => Promise<number>;
 }
 
 function findById<T extends JobIdentity>(
@@ -293,7 +356,20 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     resumeDownload,
     resumeListing,
     safeEmit,
+    queue,
   } = deps;
+  const jobsChanged = deps.onJobsChanged ?? (() => {});
+
+  /**
+   * Paused downloads whose yt-dlp hasn't exited yet, by URL.
+   *
+   * The listing counterpart is `retiringListings`, and the reason is the same:
+   * SIGTERM asks yt-dlp to stop, and until it has closed the `.part`, a resume
+   * with a second free slot could start another yt-dlp on the same file
+   * (plan 07, finding 6). A resume waits on this. Entries go once the exit is
+   * seen, so an absent URL means it is safe to start at once.
+   */
+  const retiringDownloads = new Map<string, Promise<void>>();
 
   /**
    * Listing runs a pause stopped but did not wait for, by flight key.
@@ -320,6 +396,29 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
    * leave when the wait ends, one way or the other.
    */
   const deferredResumes = new Map<string, PausedJob>();
+  /**
+   * Paused downloads whose partial files expiry is deleting. They stay in
+   * `pausedJobs` until the delete is done, so a new request for the same
+   * video is still turned away and can't open a `.part` about to be removed;
+   * this keeps them from being resumed in that window.
+   */
+  const expiring = new Set<string>();
+  /** Videos whose partial files a cancel or expiry is deleting; see isReserved. */
+  const cleaning = new Map<string, number>();
+  function reserve(url: string): () => void {
+    cleaning.set(url, (cleaning.get(url) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (cleaning.get(url) ?? 1) - 1;
+      if (left > 0) cleaning.set(url, left);
+      else cleaning.delete(url);
+    };
+  }
+  function isReserved(url: string): boolean {
+    return cleaning.has(url);
+  }
 
   /**
    * True when something else already holds this listing's single-flight key.
@@ -351,6 +450,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     return {
       ...pausedIdentity(entry),
       kind: "download",
+      pausedAt: Date.now(),
       itemsIndexed: null,
       item: entry.item,
       savePath: entry.savePath,
@@ -465,6 +565,47 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     if (download) {
       const { key, entry } = download;
       if (!entry.spawnedProcess) {
+        // A resume still waiting for its old run to exit is not in the line
+        // yet. Recorded on the entry, it joins the line held when the wait
+        // ends, instead of starting despite the pause.
+        if (entry.awaitingExit) {
+          if (entry.heldAt !== undefined) {
+            return notAllowed(id, "pause", "That job is already paused.");
+          }
+          entry.heldAt = Date.now();
+          logger.info("Held a resuming download before it rejoined", {
+            id,
+            url: entry.url,
+          });
+          safeEmit?.("job-paused", { id, url: entry.url });
+          jobsChanged();
+          return {
+            id,
+            action: "pause",
+            outcome: "paused",
+            partialDeleted: false,
+          };
+        }
+        // A queued download is held where it stands: it keeps its place in
+        // line and is skipped until you resume it (plan 07, finding 4).
+        if (queue?.hold(id)) {
+          entry.heldAt = Date.now();
+          logger.info("Held a queued download in place", {
+            id,
+            url: entry.url,
+          });
+          safeEmit?.("job-paused", { id, url: entry.url });
+          jobsChanged();
+          return {
+            id,
+            action: "pause",
+            outcome: "paused",
+            partialDeleted: false,
+          };
+        }
+        if (queue?.isHeld(id)) {
+          return notAllowed(id, "pause", "That job is already paused.");
+        }
         return notAllowed(
           id,
           "pause",
@@ -481,12 +622,15 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       const paused = pausedDownload(entry);
       pausedJobs.set(paused.id, paused);
       downloadProcesses.delete(key);
-      terminate(entry.id, entry.spawnedProcess);
+      const process = entry.spawnedProcess;
+      terminate(entry.id, process);
+      retireDownload(entry.url, entry.id, process);
       logger.info("Paused a download; its partial files are kept", {
         id,
         url: entry.url,
       });
       safeEmit?.("job-paused", { id, url: entry.url });
+      jobsChanged();
       return { id, action: "pause", outcome: "paused", partialDeleted: false };
     }
 
@@ -563,10 +707,43 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
    * gone stale.
    */
   function resumeJob(id: string): JobActionResult {
+    if (expiring.has(id)) {
+      return notAllowed(
+        id,
+        "resume",
+        "That download was paused too long and is being removed.",
+      );
+    }
     const job = pausedJobs.get(id);
     if (!job) {
-      const live = findById(downloadProcesses, id) ??
-        findById(listProcesses, id);
+      if (queue?.unhold(id)) {
+        const held = findById(downloadProcesses, id);
+        if (held) delete held.entry.heldAt;
+        logger.info("Released a held download", { id, url: held?.entry.url });
+        safeEmit?.("job-resumed", { id, url: held?.entry.url });
+        jobsChanged();
+        return {
+          id,
+          action: "resume",
+          outcome: "resumed",
+          partialDeleted: null,
+        };
+      }
+      const waiting = findById(downloadProcesses, id);
+      if (waiting?.entry.awaitingExit && waiting.entry.heldAt !== undefined) {
+        // Paused before it rejoined the line; it joins unheld now.
+        delete waiting.entry.heldAt;
+        logger.info("Released a held download", { id, url: waiting.entry.url });
+        safeEmit?.("job-resumed", { id, url: waiting.entry.url });
+        jobsChanged();
+        return {
+          id,
+          action: "resume",
+          outcome: "resumed",
+          partialDeleted: null,
+        };
+      }
+      const live = waiting ?? findById(listProcesses, id);
       if (live) {
         return notAllowed(id, "resume", "That job is not paused.");
       }
@@ -613,10 +790,12 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
 
     if (job.kind === "download") {
       // No window: a download registers itself before it takes a slot, so it is
-      // findable from the moment it is accepted.
-      resumeDownload(job);
+      // findable from the moment it is accepted. It waits for the paused run
+      // to exit, if that hasn't happened yet, and then goes to the front.
+      resumeDownload(job, { after: retiringDownloads.get(job.url) });
       logger.info("Resumed a paused job", { id, kind: job.kind, url: job.url });
       safeEmit?.("job-resumed", { id, url: job.url });
+      jobsChanged();
       return { id, action: "resume", outcome: "resumed", partialDeleted: null };
     }
 
@@ -712,10 +891,30 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       const { key, entry } = download;
 
       if (!entry.spawnedProcess) {
+        // Reserved before the entry goes, so no new request for the video
+        // slips in while the old run's partial is still to be deleted.
+        const release = entry.destination ? reserve(entry.url) : undefined;
         // The flag is what the download reads when its slot finally comes
         // round; without it a dropped request would still go on to start.
         entry.cancelled = true;
         downloadProcesses.delete(key);
+        // Out of the line at once, so its "cancelled" event fires now and not
+        // when its turn would have come (plan 07, finding 5).
+        queue?.remove(id);
+        jobsChanged();
+        // A resume waiting for a slot has no process but may have bytes: it
+        // carries the destination of the run it was paused from. A fresh
+        // submission never has one, as only a started run reports it.
+        if (entry.destination) {
+          // The run it was paused from may still be exiting with the .part
+          // open; deleting under it is how a cancelled partial grows back.
+          try {
+            await retiringDownloads.get(entry.url);
+            return await cancelledDownload(id, pausedDownload(entry));
+          } finally {
+            release?.();
+          }
+        }
         logger.info("Dropped a queued download; nothing to delete", {
           id,
           url: entry.url,
@@ -729,26 +928,44 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       }
 
       const job = pausedDownload(entry);
-      downloadProcesses.delete(key);
-      terminate(entry.id, entry.spawnedProcess);
-      if (!await awaitExit(entry.id, entry.spawnedProcess)) {
-        // Not deleted on purpose. The process was sent SIGKILL and has not been
-        // seen to leave, so it may still hold the partial open — and deleting
-        // under an open handle is how a cancelled download grows its .part
-        // back. The job is stopped either way; what is unconfirmed is whether
-        // the bytes are gone, which is what this says.
-        return {
-          id,
-          action: "cancel",
-          outcome: "cancelled",
-          partialDeleted: false,
-          detail:
-            "That job was stopped, but it did not confirm it had exited, so its partial file was left where it was.",
-        };
+      const release = reserve(entry.url);
+      try {
+        downloadProcesses.delete(key);
+        terminate(entry.id, entry.spawnedProcess);
+        return await cancelRunning(id, entry, job);
+      } finally {
+        release();
       }
-      return await cancelledDownload(id, job);
     }
+    return await cancelOther(id);
+  }
 
+  /** The rest of cancelling a running download, once it has been signalled. */
+  async function cancelRunning(
+    id: string,
+    entry: DownloadProcessEntry,
+    job: PausedJob,
+  ): Promise<JobActionResult> {
+    if (!await awaitExit(entry.id, entry.spawnedProcess!)) {
+      // Not deleted on purpose. The process was sent SIGKILL and has not been
+      // seen to leave, so it may still hold the partial open — and deleting
+      // under an open handle is how a cancelled download grows its .part
+      // back. The job is stopped either way; what is unconfirmed is whether
+      // the bytes are gone, which is what this says.
+      return {
+        id,
+        action: "cancel",
+        outcome: "cancelled",
+        partialDeleted: false,
+        detail:
+          "That job was stopped, but it did not confirm it had exited, so its partial file was left where it was.",
+      };
+    }
+    return await cancelledDownload(id, job);
+  }
+
+  /** Cancels a listing, a paused job or a deferred resume. */
+  async function cancelOther(id: string): Promise<JobActionResult> {
     const listing = findById(listProcesses, id);
     if (listing) {
       const { key, entry } = listing;
@@ -773,6 +990,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     const paused = pausedJobs.get(id);
     if (paused) {
       pausedJobs.delete(id);
+      jobsChanged();
       if (paused.kind === "listing") {
         // Same reason as a running listing above, and without this the paused
         // job falls through to the download path, which reports a partial file
@@ -789,7 +1007,12 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
           partialDeleted: false,
         };
       }
-      return await cancelledDownload(id, paused);
+      const release = reserve(paused.url);
+      try {
+        return await cancelledDownload(id, paused);
+      } finally {
+        release();
+      }
     }
 
     const deferred = deferredResumes.get(id);
@@ -818,6 +1041,178 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     return notFound(id, "cancel");
   }
 
+  /** Remembers a paused download's exit until it has happened. */
+  function retireDownload(
+    url: string,
+    id: string,
+    process: NonNullable<ProcessLike["spawnedProcess"]>,
+  ) {
+    // The bounded wait gives up after SIGKILL so a cancel can answer, but a
+    // resume must not start a second yt-dlp on a .part the old one may still
+    // hold, so this barrier lasts until the status itself settles.
+    const status = (process as { status?: Promise<Deno.CommandStatus> })
+      .status;
+    const exited: Promise<void> = awaitExit(id, process).then(
+      async (confirmed) => {
+        if (confirmed || !status) return;
+        logger.warn("Holding a resume until the paused yt-dlp has exited", {
+          id,
+          url,
+        });
+        await status.then(() => undefined, () => undefined);
+      },
+      () => undefined,
+    );
+    retiringDownloads.set(url, exited);
+    void exited.then(() => {
+      if (retiringDownloads.get(url) === exited) retiringDownloads.delete(url);
+    });
+  }
+
+  const MOVES: Record<JobMoveAction, QueueMove> = {
+    "move-up": "up",
+    "move-down": "down",
+    "move-top": "top",
+    "move-bottom": "bottom",
+  };
+
+  /**
+   * Moves a waiting download. A running or paused job holds no place in line,
+   * so it answers `not-allowed`, as does a job already at that end.
+   */
+  function moveJob(id: string, action: JobMoveAction): JobActionResult {
+    if (queue?.isWaiting(id)) {
+      if (queue.move(id, MOVES[action])) {
+        jobsChanged();
+        return { id, action, outcome: "moved", partialDeleted: null };
+      }
+      return notAllowed(
+        id,
+        action,
+        "That job can't move any further that way.",
+      );
+    }
+    if (
+      findById(downloadProcesses, id) || pausedJobs.has(id) ||
+      findById(listProcesses, id) || deferredResumes.has(id)
+    ) {
+      return notAllowed(
+        id,
+        action,
+        "Only a download waiting in the queue can be moved.",
+      );
+    }
+    return notFound(id, action);
+  }
+
+  /**
+   * Pauses every running download and holds every queued one. Listings are
+   * left alone: the drawer's Pause all is about downloads.
+   */
+  function pauseAll(): JobActionResult {
+    let count = 0;
+    for (const entry of [...downloadProcesses.values()]) {
+      if (entry.paused) continue;
+      if (pauseJob(entry.id).outcome === "paused") count++;
+    }
+    return {
+      id: "*",
+      action: "pause-all",
+      outcome: "paused",
+      partialDeleted: false,
+      count,
+    };
+  }
+
+  /**
+   * Resumes every paused download, then releases every held one. The paused
+   * ones go to the front in the order they were first accepted, so the one
+   * that was ahead before is ahead again; the held ones are released only
+   * once those have joined the line, or a held job would take the free slot
+   * from a download that was already running when you paused it.
+   */
+  async function resumeAll(): Promise<JobActionResult> {
+    let count = 0;
+    const paused = [...pausedJobs.values()]
+      .filter((job) => job.kind === "download")
+      .sort((a, b) => b.queuePosition - a.queuePosition);
+    // Each resume goes to the front, so they are added latest first; with
+    // slots free, that only keeps the order if none starts until all of them
+    // are in line.
+    const release = queue?.suspend();
+    try {
+      // A resume made while its run is still exiting joins the line when that
+      // run exits, so runs exiting out of order would put the jobs in line out
+      // of order. Wait for all of them first, then add them in one pass.
+      const exits = paused
+        .map((job) => retiringDownloads.get(job.url))
+        .filter((exit): exit is Promise<void> => exit !== undefined);
+      await Promise.all(exits);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const job of paused) {
+        if (resumeJob(job.id).outcome === "resumed") count++;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      release?.();
+    }
+    for (const id of queue?.order() ?? []) {
+      if (queue?.isHeld(id) && resumeJob(id).outcome === "resumed") count++;
+    }
+    // Held before they rejoined the line, so not in it to be found above.
+    for (const entry of [...downloadProcesses.values()]) {
+      if (!entry.awaitingExit || entry.heldAt === undefined) continue;
+      if (resumeJob(entry.id).outcome === "resumed") count++;
+    }
+    return {
+      id: "*",
+      action: "resume-all",
+      outcome: "resumed",
+      partialDeleted: null,
+      count,
+    };
+  }
+
+  async function expirePaused(now: number = Date.now()): Promise<number> {
+    let dropped = 0;
+    for (const job of [...pausedJobs.values()]) {
+      if (job.kind !== "download") continue;
+      const pausedAt = job.pausedAt ?? now;
+      if (now - pausedAt < PAUSED_JOB_TTL_MS) continue;
+      // The list is a snapshot, and each delete below awaits the disk: a job
+      // resumed (or re-paused) in the meantime is not this record any more,
+      // and its files belong to the run that has them now.
+      if (pausedJobs.get(job.id) !== job) continue;
+      // Removed only once its files are gone: until then the record is what
+      // keeps a new request for this video from writing the same `.part`.
+      expiring.add(job.id);
+      try {
+        await deletePartials(job.id, job);
+      } finally {
+        expiring.delete(job.id);
+        if (pausedJobs.get(job.id) === job) pausedJobs.delete(job.id);
+      }
+      dropped++;
+      logger.info("Dropped a download paused for too long", {
+        id: job.id,
+        url: job.url,
+      });
+    }
+    // Held ones are paused too, only kept in line rather than out of it.
+    for (const entry of [...downloadProcesses.values()]) {
+      if (entry.spawnedProcess || entry.heldAt === undefined) continue;
+      if (now - entry.heldAt < PAUSED_JOB_TTL_MS) continue;
+      if ((await cancelJob(entry.id)).outcome !== "cancelled") continue;
+      dropped++;
+      logger.info("Dropped a download held for too long", {
+        id: entry.id,
+        url: entry.url,
+      });
+    }
+    if (dropped > 0) jobsChanged();
+    return dropped;
+  }
+
   async function cancelledDownload(
     id: string,
     job: PausedJob,
@@ -839,7 +1234,7 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
 
   return {
     getQueueSnapshot: () =>
-      snapshot(downloadProcesses.values(), "download", pausedJobs),
+      snapshot(downloadProcesses.values(), "download", pausedJobs, [], queue),
     getListingSnapshot: () =>
       snapshot(
         listProcesses.values(),
@@ -850,6 +1245,11 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     pauseJob,
     resumeJob,
     cancelJob,
+    moveJob,
+    pauseAll,
+    resumeAll,
+    isReserved,
+    expirePaused,
   };
 }
 
@@ -857,6 +1257,9 @@ export interface JobActionHandlers {
   pauseJob: (id: string) => JobActionResult;
   resumeJob: (id: string) => JobActionResult;
   cancelJob: (id: string) => Promise<JobActionResult>;
+  moveJob?: (id: string, action: JobMoveAction) => JobActionResult;
+  pauseAll?: () => JobActionResult;
+  resumeAll?: () => Promise<JobActionResult>;
 }
 
 /**
@@ -874,11 +1277,29 @@ export async function processJobActionRequest(
   response: HttpResponseLike,
 ): Promise<void> {
   try {
-    const result = requestBody.action === "pause"
-      ? handlers.pauseJob(requestBody.id)
-      : requestBody.action === "resume"
-      ? handlers.resumeJob(requestBody.id)
-      : await handlers.cancelJob(requestBody.id);
+    const { action } = requestBody;
+    const id = requestBody.id ?? "";
+    let result: JobActionResult;
+    if (action === "pause-all" || action === "resume-all") {
+      const bulk = action === "pause-all"
+        ? handlers.pauseAll
+        : handlers.resumeAll;
+      result = bulk
+        ? await bulk()
+        : notAllowed("*", action, "That action isn't available here.");
+    } else if (id === "") {
+      result = notFound(id, action);
+    } else if (action === "pause") {
+      result = handlers.pauseJob(id);
+    } else if (action === "resume") {
+      result = handlers.resumeJob(id);
+    } else if (action === "cancel") {
+      result = await handlers.cancelJob(id);
+    } else {
+      result = handlers.moveJob
+        ? handlers.moveJob(id, action)
+        : notAllowed(id, action, "That action isn't available here.");
+    }
 
     json(response, 200, { status: "success" as const, ...result });
   } catch (error) {

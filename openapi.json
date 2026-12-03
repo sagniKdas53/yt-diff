@@ -2414,6 +2414,9 @@
                           },
                           "startedAt": {
                             "type": "number"
+                          },
+                          "held": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -2524,6 +2527,9 @@
                           },
                           "startedAt": {
                             "type": "number"
+                          },
+                          "held": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -2909,7 +2915,13 @@
                       "enum": [
                         "pause",
                         "resume",
-                        "cancel"
+                        "cancel",
+                        "move-up",
+                        "move-down",
+                        "move-top",
+                        "move-bottom",
+                        "pause-all",
+                        "resume-all"
                       ]
                     },
                     "outcome": {
@@ -2918,6 +2930,7 @@
                         "paused",
                         "resumed",
                         "cancelled",
+                        "moved",
                         "not-allowed",
                         "not-found"
                       ]
@@ -2934,6 +2947,9 @@
                     },
                     "detail": {
                       "type": "string"
+                    },
+                    "count": {
+                      "type": "number"
                     }
                   },
                   "required": [
@@ -2988,12 +3004,17 @@
                     "enum": [
                       "pause",
                       "resume",
-                      "cancel"
+                      "cancel",
+                      "move-up",
+                      "move-down",
+                      "move-top",
+                      "move-bottom",
+                      "pause-all",
+                      "resume-all"
                     ]
                   }
                 },
                 "required": [
-                  "id",
                   "action"
                 ]
               }
