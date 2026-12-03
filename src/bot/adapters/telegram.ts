@@ -75,9 +75,14 @@ export function createTelegramAdapter(
       await bot.stop();
     },
 
-    async sendText(to: DeliveryTarget, text: string): Promise<MessageRef> {
+    async sendText(
+      to: DeliveryTarget,
+      text: string,
+      options: { silent?: boolean } = {},
+    ): Promise<MessageRef> {
       const sent = await bot.api.sendMessage(to.chatId, text, {
         link_preview_options: { is_disabled: true },
+        disable_notification: options.silent ?? false,
       });
       return {
         platform: "telegram",

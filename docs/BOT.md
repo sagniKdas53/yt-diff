@@ -426,8 +426,21 @@ you:
 > that are being picked up now.
 
 That message goes once per chat per outage, before the backlog replies, so the
-chat reads in the order things happened. A restart under five minutes old says
-nothing — there was no gap to report.
+chat reads in the order things happened. It is the only restart message, and it
+is sent **only when messages were actually lost** — an outage longer than
+Telegram's 24 hours. A shorter one says nothing at all: every link sent during
+it is still queued at Telegram and is being picked up, so there is nothing for
+you to do. Replayed jobs don't announce themselves either; each just gets its
+usual silent acknowledgement and then its result.
+
+### 8.1a Which messages notify
+
+The bot is quiet by default. Text it sends goes out with Telegram's
+`disable_notification`, so acks ("Indexing…", "Queued for download…"), command
+answers and progress make no sound and show no banner. Progress and results are
+edits of that same message, which Telegram never notifies for. Two things do
+notify, because they need you: **an uploaded file**, and **the lost-messages
+notice above**.
 
 **Work that was already in flight.** Rows still at `pending`, `indexing` or
 `downloading` when the process died are replayed on boot, oldest first, on the

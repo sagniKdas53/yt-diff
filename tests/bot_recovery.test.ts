@@ -1,4 +1,4 @@
-import { assertEquals } from "std/assert/mod.ts";
+import { assert, assertEquals } from "std/assert/mod.ts";
 import { createBotCore } from "../src/bot/core.ts";
 import {
   buildOutageNotice,
@@ -25,6 +25,7 @@ interface Harness {
     resumed: number;
   }>;
   sent: string[];
+  silent: boolean[];
   enqueued: string[];
   createdSubmissions: { requestedUrl: string; requestedDeliveryMode: string }[];
   updates: { id: string; fields: Record<string, unknown> }[];
@@ -60,6 +61,8 @@ function harness(options: HarnessOptions): Harness {
   }[] = [];
   const updates: { id: string; fields: Record<string, unknown> }[] = [];
   const heartbeats: Date[] = [];
+  /** Whether each sent message was silent, in the same order as `sent`. */
+  const silent: boolean[] = [];
   const delivered: { forceLink: boolean }[] = [];
   const events = createEventBus();
 
@@ -73,8 +76,9 @@ function harness(options: HarnessOptions): Harness {
     maxUploadBytes: 50_000_000,
     start: () => Promise.resolve(),
     stop: () => Promise.resolve(),
-    sendText: (_to, text) => {
+    sendText: (_to, text, options) => {
       sent.push(text);
+      silent.push(options?.silent ?? false);
       return Promise.resolve(ref);
     },
     editText: () => Promise.resolve(),
@@ -196,6 +200,7 @@ function harness(options: HarnessOptions): Harness {
   return {
     recover: (now?: Date) => runBootRecovery(core.runtime, store, now),
     sent,
+    silent,
     enqueued,
     createdSubmissions,
     updates,
@@ -253,6 +258,8 @@ Deno.test({
     assertEquals(summary.announcedChats, 2);
     assertEquals(summary.resumed, 0);
     assertEquals(h.sent.length, 2);
+    // This is the one restart message that needs you, so it notifies.
+    assertEquals(h.silent, [false, false]);
     for (const text of h.sent) {
       assertEquals(
         text,
@@ -329,12 +336,10 @@ Deno.test({
 
     const summary = await h.recover(now);
 
-    assertEquals(summary.announcedChats, 1);
-    const text = h.sent[0];
-    // The gap is still reported - the user was waiting - but a resend request
-    // here would make them duplicate work that already completed.
-    assertEquals(text.includes("Nothing was lost"), true);
-    assertEquals(text.includes("never reached me"), false);
+    // Nothing to do, so nothing is said: the work in flight carries on, and
+    // a "nothing was lost" notice on every deploy is the noise this removes.
+    assertEquals(summary.announcedChats, 0);
+    assertEquals(h.sent, []);
   },
 });
 
@@ -410,10 +415,10 @@ Deno.test({
       h.updates.some((update) => update.id === "sub-1"),
       true,
     );
-    assertEquals(
-      h.sent[0],
-      "Picking up where I left off — this one was still in flight when I restarted.",
-    );
+    // No "picking up where I left off": the replay's own acknowledgement is
+    // the first thing said, and it is silent.
+    assert(!h.sent.some((text) => text.includes("Picking up")));
+    assert(h.silent.every((s) => s));
   },
 });
 
