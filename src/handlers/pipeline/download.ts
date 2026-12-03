@@ -543,6 +543,11 @@ export function createDownloadFlow(
         // What the source said it had, read from the same run. Null until the
         // before_dl extras line arrives.
         let offeredExtras: Set<ExtraKind> | null = null;
+        // Whether this run has reported its output path. Per run, not read off
+        // the entry: a resumed job carries the last run's path, and this run's
+        // own report has to replace it (the title, and so the name, can change
+        // while it was paused).
+        let reportedDestination = false;
         // A ring buffer rather than a log line: stderr is where the reason a
         // sidecar failed lives, and by the time anyone asks it has scrolled.
         const stderrTail: string[] = [];
@@ -678,8 +683,9 @@ export function createDownloadFlow(
                 // suppresses that one entirely, and there is one there.
                 const destination = /filePath:(.+)/.exec(output);
                 if (
-                  trackedEntry && destination?.[1] && !trackedEntry.destination
+                  trackedEntry && destination?.[1] && !reportedDestination
                 ) {
+                  reportedDestination = true;
                   trackedEntry.destination = destination[1].trim();
                   // Saved now, not at the next queue change: a restart in the
                   // middle of this transfer has to know where its partial is,

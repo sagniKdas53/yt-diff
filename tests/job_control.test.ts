@@ -322,6 +322,15 @@ function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** Ticks until `done` holds, failing after a bounded number of tries. */
+async function waitUntil(done: () => boolean, tries = 200): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    if (done()) return;
+    await tick();
+  }
+  throw new Error("condition not reached");
+}
+
 function write(savePath: string, names: string[]) {
   for (const name of names) {
     Deno.writeTextFileSync(`${savePath}/${name}`, "x");
@@ -1484,6 +1493,43 @@ Deno.test("jobs - a resume waiting for a slot keeps where its partial files are"
     assertEquals(waiting.destination, "/data/None/q1.mp4");
     assertEquals(waiting.fileName, "q1.mp4");
   });
+});
+
+Deno.test("jobs - a resumed download's own output path replaces the carried one", async () => {
+  // The title, and so the file name, can change while a job is paused. The
+  // carried path is only a stand-in until the new run says where it writes:
+  // a cancel after that has to find this run's partial, not the last one's.
+  const paths = ["/data/None/old.mp4", "/data/None/new.mp4"];
+  let spawned = 0;
+  const h = buildHarness({
+    installVideoTable: true,
+    spawnPythonProcess: () => {
+      const line = `filePath:${paths[Math.min(spawned++, 1)]}\n`;
+      return {
+        ...pendingProcess(),
+        stdout: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(line));
+            controller.close();
+          },
+        }),
+      } satisfies ManagedProcess;
+    },
+  });
+  try {
+    const { items } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    const id = items[0].id;
+    const entryOf = () => [...h.downloads.values()].find((e) => e.id === id);
+    await waitUntil(() => entryOf()?.destination === paths[0]);
+
+    h.control.pauseJob(id);
+    await tick();
+    assertEquals(h.control.resumeJob(id).outcome, "resumed");
+    await waitUntil(() => spawned === 2 && entryOf()?.destination === paths[1]);
+    assertEquals(entryOf()?.destination, paths[1]);
+  } finally {
+    h.restore();
+  }
 });
 
 Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
