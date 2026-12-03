@@ -1,7 +1,11 @@
 # 07: Download queue implementation plan
 
-> **For agentic workers:** nothing here is approved. Don't start a task until
-> the owner has marked it. Read `README.md` first.
+> **2026-12-03:** approved on 2026-11-15 and merged. Tasks 1 to 5 are #148
+> (types yt-diff-react#142), Task 6 is yt-diff-react#147. Codex left two P2
+> findings on #148's last commit after the merge, and never reviewed the drawer.
+> Both are under "What remains" in `HANDOFF.md`.
+
+> **For agentic workers:** read `README.md` first.
 
 **Goal:** you can move a download up or down the queue, a pause survives a
 restart, and resuming doesn't send a half-finished download to the back.
