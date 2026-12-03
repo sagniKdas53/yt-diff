@@ -1,6 +1,7 @@
 import { logger } from "../../logger.ts";
 import { filedPosition } from "./positions.ts";
 import {
+  channelFromUploader,
   isChannelLike,
   type KnownPlaylist,
   type Placement,
@@ -61,6 +62,24 @@ export interface UndoCandidates {
   }>;
 }
 
+/**
+ * One video of a job-made channel, enough to ask `channelFromUploader` whether
+ * a real playlist for the same account exists now.
+ */
+export interface AutoChannelSample {
+  playlistUrl: string;
+  site: string;
+  channelKey: string | null;
+  channelHandle: string | null;
+  channelId: string | null;
+}
+
+/** A job-made channel and the real playlist it folds into. */
+export interface Fold {
+  autoUrl: string;
+  playlistUrl: string;
+}
+
 export interface UndoPlan {
   mappingIds: string[];
   removeAutoPlaylists: string[];
@@ -81,8 +100,15 @@ export interface FilingStore {
   ): Promise<KnownPlaylist[]>;
   /** Videos per owner for each user playlist still of kind "playlist". */
   loadOwnerCounts(): Promise<Map<string, Map<string, number>>>;
+  /** One sample video for each job-made channel that still has videos. */
+  loadAutoChannelSamples(): Promise<AutoChannelSample[]>;
+  /**
+   * Moves a job-made channel's videos into a real playlist and removes the
+   * job-made row, in one transaction inside the playlist create lock. A video
+   * whose filing row is locked isn't moved. Returns how many videos moved.
+   */
+  foldChannel(fold: Fold): Promise<number>;
   writeGroup(group: FilingGroup): Promise<void>;
-  markChannelLike(playlistUrls: string[]): Promise<void>;
   loadUndoCandidates(): Promise<UndoCandidates>;
   applyUndo(plan: UndoPlan): Promise<void>;
 }
@@ -95,7 +121,13 @@ export interface FilingSummary {
   toClips: number;
   toArchive: number;
   unchanged: number;
+  /**
+   * Your playlists that count as one account's videos, so an uploader can
+   * match them. Only counted: the sweep no longer changes their kind.
+   */
   channelLikePlaylists: number;
+  /** Job-made channels folded into a real playlist for the same account. */
+  folded: number;
   /** Groups whose transaction failed; their rows stay unswept for next time. */
   failedGroups: number;
   /** Unlisted rows skipped because `facets:backfill` hasn't reached them. */
@@ -128,6 +160,39 @@ function isUnchanged(row: UnlistedRow, placement: Placement): boolean {
     : true;
 }
 
+/**
+ * Which job-made channels now have a real playlist for the same account: the
+ * case where the job made `auto:<channel>` and you added that channel later.
+ * The same match a new video gets (`channelFromUploader`), so a fold never
+ * goes where a fresh sweep wouldn't send the video. Pure.
+ */
+export function planFolds(
+  samples: AutoChannelSample[],
+  playlists: KnownPlaylist[],
+): Fold[] {
+  const real = playlists.filter((p) => !p.playlistUrl.startsWith(AUTO_PREFIX));
+  const folds: Fold[] = [];
+  for (const sample of samples) {
+    const playlistUrl = channelFromUploader({
+      videoUrl: "",
+      site: sample.site,
+      channelKey: sample.channelKey,
+      channelName: null,
+      channelHandle: sample.channelHandle,
+      channelId: sample.channelId,
+      durationSeconds: null,
+      addedAt: new Date(0),
+      realPlaylistUrl: null,
+      filing: null,
+      hasFiledMapping: false,
+    }, real);
+    if (playlistUrl !== null) {
+      folds.push({ autoUrl: sample.playlistUrl, playlistUrl });
+    }
+  }
+  return folds;
+}
+
 function autoChannel(key: string, title: string): AutoChannelRecord {
   return {
     playlistUrl: `${AUTO_PREFIX}${key}`,
@@ -153,9 +218,38 @@ export async function runFilingSweep(
   // videos decides which playlists an uploader can match, and it has to be
   // judged without the mappings this sweep is about to add.
   const owners = await store.loadOwnerCounts();
-  const [rows, playlists, withoutFacets] = await Promise.all([
-    store.loadUnlisted(),
+  const [loaded, samples] = await Promise.all([
     store.loadPlaylists(owners),
+    store.loadAutoChannelSamples(),
+  ]);
+  let playlists = loaded;
+
+  // Folds go first, so the videos they move are read back below as filed in
+  // the real playlist, and nothing is placed into a channel about to go.
+  const folds = planFolds(samples, playlists);
+  let folded = 0;
+  if (options.apply) {
+    const gone = new Set<string>();
+    for (const fold of folds) {
+      try {
+        const moved = await store.foldChannel(fold);
+        gone.add(fold.autoUrl);
+        folded++;
+        logger.info("Folded a job-made channel", { ...fold, moved });
+      } catch (error) {
+        // The channel stays as it was, and the next sweep tries again.
+        logger.error("Folding a channel failed", {
+          ...fold,
+          error: (error as Error).message,
+        });
+      }
+    }
+    playlists = playlists.filter((p) => !gone.has(p.playlistUrl));
+  } else {
+    folded = folds.length;
+  }
+  const [rows, withoutFacets] = await Promise.all([
+    store.loadUnlisted(),
     store.countWithoutFacets(),
   ]);
   if (withoutFacets > 0) {
@@ -173,7 +267,8 @@ export async function runFilingSweep(
     toClips: 0,
     toArchive: 0,
     unchanged: 0,
-    channelLikePlaylists: 0,
+    channelLikePlaylists: [...owners.values()].filter(isChannelLike).length,
+    folded,
     failedGroups: 0,
     withoutFacets,
   };
@@ -250,23 +345,6 @@ export async function runFilingSweep(
     if (group.createPlaylist) summary.newChannels++;
   }
 
-  // User playlists that are really one account's videos belong under
-  // Channels. This only ever flips towards "channel"; undo reverses it.
-  const channelLike = [...owners]
-    .filter(([, counts]) => isChannelLike(counts))
-    .map(([playlistUrl]) => playlistUrl);
-  summary.channelLikePlaylists = channelLike.length;
-  if (options.apply && channelLike.length > 0) {
-    try {
-      await store.markChannelLike(channelLike);
-    } catch (error) {
-      summary.channelLikePlaylists = 0;
-      logger.error("Marking channel-like playlists failed", {
-        error: (error as Error).message,
-      });
-    }
-  }
-
   logger.info("Filing sweep finished", { ...summary, apply: options.apply });
   return summary;
 }
@@ -274,7 +352,8 @@ export async function runFilingSweep(
 /**
  * Reverses the job and nothing else. It removes mappings at negative
  * positions (only the job writes those), the filing rows that aren't locked,
- * the auto channels left empty, and the `kind` the sweep changed. A locked row
+ * the auto channels left empty, and the `kind` an earlier sweep changed
+ * (sweeps before rules version 3 relabelled your playlists; none do now). A locked row
  * is a video you removed, and stays. It never goes through
  * `/delplay`, which would renumber every other playlist.
  */

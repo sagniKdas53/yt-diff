@@ -257,6 +257,9 @@ export interface LibrarySummary {
   bot: number;
   clips: number;
   archive: number;
+  /** Archive split by whether the file is on disk: the two Archive rows. */
+  archiveSaved: number;
+  archiveLinks: number;
   all: number;
   notSwept: number;
 }
@@ -356,11 +359,22 @@ const dateIn = (unit: "year" | "month", field: "added" | "uploaded") =>
 export async function librarySummary(
   now: Date = new Date(),
 ): Promise<LibrarySummary> {
-  const [inbox, bot, clips, archive, all, notSwept] = await Promise.all([
+  const [
+    inbox,
+    bot,
+    clips,
+    archive,
+    archiveSaved,
+    archiveLinks,
+    all,
+    notSwept,
+  ] = await Promise.all([
     countUnlisted("inbox", {}, now),
     countUnlisted("bot", {}, now),
     countUnlisted("clips", {}, now),
     countUnlisted("archive", {}, now),
+    countUnlisted("archive", { saved: true }, now),
+    countUnlisted("archive", { saved: false }, now),
     countUnlisted(null, {}, now),
     PlaylistVideoMapping.count({
       where: {
@@ -371,7 +385,16 @@ export async function librarySummary(
       },
     }),
   ]);
-  return { inbox, bot, clips, archive, all, notSwept };
+  return {
+    inbox,
+    bot,
+    clips,
+    archive,
+    archiveSaved,
+    archiveLinks,
+    all,
+    notSwept,
+  };
 }
 
 /**

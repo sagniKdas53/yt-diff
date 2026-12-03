@@ -1,5 +1,6 @@
 import { assertEquals } from "std/assert/mod.ts";
 import {
+  CHANNEL_LIKE_MIN,
   CHANNEL_MIN_VIDEOS,
   CHANNEL_SHARE,
   CLIP_MAX_SECONDS,
@@ -53,7 +54,8 @@ function place(rows: UnlistedRow[], playlists: KnownPlaylist[] = []) {
 
 Deno.test("filing rules - the numbers live in one place", () => {
   assertEquals(CLIP_MAX_SECONDS, 120);
-  assertEquals(CHANNEL_MIN_VIDEOS, 3);
+  assertEquals(CHANNEL_MIN_VIDEOS, 5);
+  assertEquals(CHANNEL_LIKE_MIN, 3);
   assertEquals(CHANNEL_SHARE, 0.8);
   assertEquals(INBOX_DAYS, 30);
 });
@@ -160,9 +162,22 @@ Deno.test("filing place - three clips from one account make clips and no channel
   assertEquals(results.some((r) => r.newChannel), false);
 });
 
-Deno.test("filing place - three long videos make one channel", () => {
+Deno.test("filing - four videos from one channel go to Archive", () => {
   const results = place(
-    [1, 2, 3].map(() =>
+    [1, 2, 3, 4].map(() => row({ channelKey: "a.example:acct" })),
+  );
+  assertEquals(results.map((r) => r.placement), [
+    "archive",
+    "archive",
+    "archive",
+    "archive",
+  ]);
+  assertEquals(results.some((r) => r.newChannel), false);
+});
+
+Deno.test("filing - five make a channel", () => {
+  const results = place(
+    [1, 2, 3, 4, 5].map(() =>
       row({
         channelKey: "a.example:acct",
         channelName: "The Account",
@@ -171,6 +186,8 @@ Deno.test("filing place - three long videos make one channel", () => {
     ),
   );
   assertEquals(results.map((r) => r.placement), [
+    "channel",
+    "channel",
     "channel",
     "channel",
     "channel",
@@ -187,6 +204,28 @@ Deno.test("filing place - three long videos make one channel", () => {
   });
 });
 
+Deno.test("filing - an existing channel still takes one more video", () => {
+  // A channel made under the old three-video rule keeps growing: the rule
+  // only decides when a new one is made.
+  const existing = playlist({
+    playlistUrl: "auto:a.example:acct",
+    urlSegments: [],
+  });
+  const results = place(
+    [1, 2].map(() => row({ channelKey: "a.example:acct" })),
+    [existing],
+  );
+  assertEquals(results.map((r) => r.placement), ["channel", "channel"]);
+  assertEquals(results.some((r) => r.newChannel), false);
+});
+
+Deno.test("filing - a playlist with 3 of one owner is still channel-like", () => {
+  // Its own number, so raising CHANNEL_MIN_VIDEOS can't change which of your
+  // playlists an uploader can match.
+  assertEquals(isChannelLike(new Map([["a", 3]])), true);
+  assertEquals(isChannelLike(new Map([["a", 2]])), false);
+});
+
 Deno.test("filing place - two long videos and a clip leave the channel short", () => {
   const results = place([
     row({ channelKey: "a.example:acct" }),
@@ -198,7 +237,7 @@ Deno.test("filing place - two long videos and a clip leave the channel short", (
 
 Deno.test("filing place - a channel title falls back to the handle", () => {
   const results = place(
-    [1, 2, 3].map(() =>
+    [1, 2, 3, 4, 5].map(() =>
       row({ channelKey: "a.example:acct", channelHandle: "acct" })
     ),
   );

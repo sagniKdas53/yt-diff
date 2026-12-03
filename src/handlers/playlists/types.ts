@@ -10,6 +10,7 @@ export interface PlaylistDisplayRequest {
   order?: string;
   query?: string;
   kind?: "playlist" | "channel";
+  origin?: "user" | "auto";
 }
 
 export interface SubListRequest {
@@ -110,6 +111,7 @@ export interface SafePlaylistVideoRow {
 export interface PlaylistWhereShape {
   sortOrder?: { [Op.gte]: number };
   kind?: string;
+  origin?: string;
   playlistUrl?: { [Op.iLike]?: string; [Op.notIn]?: string[] };
   title?: { [Op.iLike]?: string; [Op.iRegexp]?: string };
 }
