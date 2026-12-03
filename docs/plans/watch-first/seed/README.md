@@ -45,12 +45,19 @@ YouTube bot submissions.
 
 | Unlisted | In a playlist | Clips | In auto-channels | Auto-channels | Saved | Links |
 | :------- | :------------ | :---- | :--------------- | :------------ | :---- | :---- |
-| 559      | 42            | 142   | 20               | 5             | 41    | 314   |
+| 559      | 42            | 142   | 10               | 2             | 43    | 322   |
 
 The positions table matched production on 2026-11-06. The placement table uses
-the rule as [05c](../05c-filing-follow-ups.md) tightened it, so one more video
-is a clip and one fewer is in a playlist than under plan 05's first rule (43
-and 141). Production hasn't been measured under the new rule.
+the rules as [05d](../05d-filing-adjustments.md) left them: a new channel needs
+five videos, so the pack makes 2 channels instead of 5, and the 10 videos of the
+3 channels that no longer qualify are in Archive (2 saved, 8 links). Under 05c's
+three-video rule it was 20, 5, 41 and 314. Production hasn't been measured under
+either rule.
+
+With the edge cases loaded too (what `test:db` uses) a sweep files 583 videos:
+43 in a playlist, 149 clips, 15 in 3 channels, 47 saved and 329 links in
+Archive. The edge-case channel has five videos, so it still shows the
+three-hosts and hostile-key cases.
 
 If they differ, either the pack or the rules have changed. Find out which.
 

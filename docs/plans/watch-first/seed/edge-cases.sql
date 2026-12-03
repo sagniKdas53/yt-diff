@@ -23,10 +23,13 @@ INSERT INTO edge_video (url, title, added, saved, raw) VALUES
   ('https://clips.example/f/status/8', 'Exactly at', '2026-06-02', true,  '{"uploader_id":"f","duration":120,"extractor_key":"ClipSite"}'),
   ('https://clips.example/g/status/9', 'Bad length', '2026-06-03', true,  '{"uploader_id":"g","duration":"abc","extractor_key":"ClipSite"}'),
   -- One channel seen on three spellings of one host, with a key that attacks SQL.
-  -- Three long videos, so it must become one auto-channel on one site.
+  -- Five long videos, so it must become one auto-channel on one site (a new
+  -- channel needs five since rules version 3).
   ('https://www.edge.example/v/1', 'Host www',  '2026-02-01', true,  '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","uploader":"O''Neil","duration":600,"channel_url":"https://edge.example/u/oneil"}'),
   ('https://m.edge.example/v/2',   'Host m',    '2026-02-02', false, '{"uploader_id":"O''Neil''; DROP TABLE video_metadata;--","uploader":"O''Neil","duration":700}'),
   ('https://edge.example/v/3',     'Host bare', '2026-02-03', false, '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","uploader":"O''Neil","duration":800}'),
+  ('https://edge.example/v/4',     'Host bare 2', '2026-02-06', false, '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","uploader":"O''Neil","duration":900}'),
+  ('https://www.edge.example/v/5', 'Host www 2',  '2026-02-07', false, '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","uploader":"O''Neil","duration":1000}'),
   -- The same id on another site is a different channel, and two videos aren't enough.
   ('https://other.example/v/1', 'Same id A', '2026-02-04', false, '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","duration":600}'),
   ('https://other.example/v/2', 'Same id B', '2026-02-05', false, '{"uploader_id":"o''neil''; DROP TABLE video_metadata;--","duration":600}'),

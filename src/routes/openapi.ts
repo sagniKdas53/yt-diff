@@ -225,6 +225,8 @@ export const ResponseSchemas: Record<string, z.ZodType> = {
     bot: z.number(),
     clips: z.number(),
     archive: z.number(),
+    archiveSaved: z.number(),
+    archiveLinks: z.number(),
     all: z.number(),
     notSwept: z.number(),
   }),

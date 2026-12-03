@@ -14,7 +14,9 @@ import {
   sequelize,
 } from "./support.ts";
 
-const { runFilingSweep } = await import("../src/handlers/filing/sweep.ts");
+const { runFilingSweep, undoFiling } = await import(
+  "../src/handlers/filing/sweep.ts"
+);
 const { createChannelHandlers } = await import(
   "../src/handlers/filing/channels.ts"
 );
@@ -98,7 +100,7 @@ async function edgeChannel(): Promise<string> {
 async function assertStillFiled(channelUrl: string) {
   const again = await sweep();
   assertEquals(again.toArchive, 0, "no filed video is treated as removed");
-  assertEquals(again.unchanged, 581);
+  assertEquals(again.unchanged, 583);
   assertEquals(
     await count(`SELECT COUNT(*) n FROM video_filing WHERE locked`),
     0,
@@ -108,7 +110,7 @@ async function assertStillFiled(channelUrl: string) {
       `SELECT COUNT(*) n FROM video_filing
        WHERE placement = 'channel' AND "playlistUrl" = ${quote(channelUrl)}`,
     ),
-    3,
+    5,
   );
 }
 
@@ -141,7 +143,7 @@ dbTest(
         quote(auto)
       }`,
     );
-    assertEquals(before, 3);
+    assertEquals(before, 5);
     const playlistsBefore = await count(
       `SELECT COUNT(*) n FROM playlist_metadata`,
     );
@@ -178,7 +180,7 @@ dbTest(
           quote(EDGE_CHANNEL_URL)
         }`,
       ),
-      3,
+      5,
     );
     assertEquals(
       await count(
@@ -234,15 +236,17 @@ dbTest(
       "the empty auto row is gone",
     );
     // v/3 was already there, so the duplicate filed mapping is dropped; the
-    // other two moved in. Three videos, one mapping each.
+    // other four moved in. Five videos, one mapping each.
     const mapped = await rows<{ videoUrl: string }>(
       `SELECT "videoUrl" FROM playlist_video_mappings
      WHERE "playlistUrl" = ${quote(EDGE_CHANNEL_URL)} ORDER BY "videoUrl"`,
     );
     assertEquals(mapped.map((r) => r.videoUrl), [
       "https://edge.example/v/3",
+      "https://edge.example/v/4",
       "https://m.edge.example/v/2",
       "https://www.edge.example/v/1",
+      "https://www.edge.example/v/5",
     ]);
     // The playlist the user had is theirs: not renumbered, not retyped.
     const [kept] = await rows<{ title: string; sortOrder: number }>(
@@ -323,19 +327,20 @@ dbTest(
       playlists.rows.every((r) => r.kind === "playlist" && r.sortOrder >= 0),
     );
     assert(playlists.rows.every((r) => r.channelUrl === null));
-    // The End playlist became a channel, so it left this list.
-    assert(!playlists.rows.some((r) => r.playlistUrl === END_PLAYLIST));
+    // The sweep no longer relabels your playlists (05d Task 4), so the End
+    // playlist, one account's videos, is still listed as a playlist.
+    assert(playlists.rows.some((r) => r.playlistUrl === END_PLAYLIST));
 
     const found = await getplay({ kind: "channel" });
     assert(found.rows.every((r) => r.kind === "channel"));
     assert(!found.rows.some((r) => r.playlistUrl === "None"));
     const autos = found.rows.filter((r) => r.origin === "auto");
-    assertEquals(autos.length, 6);
+    assertEquals(autos.length, 3);
     assert(
       autos.every((r) => r.sortOrder === -1),
       "listed despite sortOrder -1",
     );
-    assert(found.rows.some((r) => r.playlistUrl === END_PLAYLIST));
+    assert(!found.rows.some((r) => r.playlistUrl === END_PLAYLIST));
     // Every channel is in exactly one of the two lists.
     assertEquals(
       found.count + playlists.count,
@@ -391,12 +396,281 @@ dbTest(
       new Date(edge.latestAddedAt!).getTime() < Date.now() - 24 * 3600 * 1000,
     );
 
-    // The URL Monitor channel would use: from the videos for an auto channel,
-    // the key itself for one the user already has.
+    // The URL Monitor channel would use, from the videos. The End playlist is
+    // one account's videos but keeps kind "playlist" (05d Task 4), so it isn't
+    // a channel row and carries no channel URL.
     assertEquals(edge.channelUrl, EDGE_CHANNEL_URL);
-    const end = found.rows.find((r) => r.playlistUrl === END_PLAYLIST);
-    assertEquals(end?.channelUrl, END_PLAYLIST);
+    assert(!found.rows.some((r) => r.playlistUrl === END_PLAYLIST));
   },
 );
+
+// ---------------------------------------------------------------------------
+// 05d: folding, the origin filter, and a sweep that never indexes
+// ---------------------------------------------------------------------------
+
+/** A seed account the pack has five Unlisted videos of: one job-made channel. */
+const YT_AUTO = "auto:youtube.com:uquzlit6l6qg";
+const YT_OWNER = "youtube.com:uquzlit6l6qg";
+const YT_REAL = "https://www.youtube.com/@xropn7n4tipl/videos";
+
+/**
+ * You add the account as a real playlist after the job made its channel: the
+ * listing brings three videos of its own, enough to make it channel-like.
+ */
+async function addRealChannel() {
+  await sequelize.query(
+    `INSERT INTO playlist_metadata ("playlistUrl", title, "sortOrder", "monitoringType",
+       "saveDirectory", "createdAt", "updatedAt", "lastUpdatedByScheduler")
+     VALUES (${quote(YT_REAL)}, 'Real channel',
+       (SELECT MAX("sortOrder") + 1 FROM playlist_metadata), 'End', 'real',
+       now(), now(), now())`,
+  );
+  for (const n of [1, 2, 3]) {
+    const url = `https://www.youtube.com/watch?v=realchan${n}`;
+    await sequelize.query(
+      `INSERT INTO video_metadata ("videoUrl", "videoId", title, "approximateSize",
+         "downloadStatus", "isAvailable", "isMetaDataSynced", site, "channelKey",
+         "channelHandle", "durationSeconds", "createdAt", "updatedAt")
+       VALUES (${
+        quote(url)
+      }, 'realchan${n}', 'Real ${n}', 1, false, true, false,
+         'youtube.com', ${quote(YT_OWNER)}, 'xropn7n4tipl', 500, now(), now());
+       INSERT INTO playlist_video_mappings (id, "videoUrl", "playlistUrl",
+         "positionInPlaylist", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid(), ${quote(url)}, ${quote(YT_REAL)}, ${n},
+         now(), now())`,
+    );
+  }
+}
+
+const autoVideos = () =>
+  rows<{ videoUrl: string }>(
+    `SELECT "videoUrl" FROM playlist_video_mappings
+     WHERE "playlistUrl" = ${quote(YT_AUTO)} ORDER BY "videoUrl"`,
+  ).then((r) => r.map((x) => x.videoUrl));
+
+dbTest(
+  "filing - a job-made channel folds into a real playlist for the same uploader",
+  async () => {
+    await sweep();
+    const filed = await autoVideos();
+    assertEquals(filed.length, 5);
+
+    await addRealChannel();
+    const dry = await runFilingSweep({ apply: false });
+    assertEquals(dry.folded, 1);
+    assertEquals(await autoVideos(), filed, "a dry run moves nothing");
+
+    const summary = await sweep();
+    assertEquals(summary.folded, 1);
+    assertEquals(summary.newChannels, 0);
+    assertEquals(
+      await count(
+        `SELECT COUNT(*) n FROM playlist_metadata WHERE "playlistUrl" = ${
+          quote(YT_AUTO)
+        }`,
+      ),
+      0,
+      "the auto: row is gone",
+    );
+    // The mappings moved, still at filed (negative) positions.
+    const moved = await rows<{ videoUrl: string; positionInPlaylist: number }>(
+      `SELECT "videoUrl", "positionInPlaylist" FROM playlist_video_mappings
+       WHERE "playlistUrl" = ${quote(YT_REAL)} AND "positionInPlaylist" < 0
+       ORDER BY "videoUrl"`,
+    );
+    assertEquals(moved.map((r) => r.videoUrl), filed);
+    // And the filing rows say so.
+    const filing = await rows<{ placement: string; playlistUrl: string }>(
+      `SELECT placement, "playlistUrl" FROM video_filing
+       WHERE "videoUrl" IN (${filed.map(quote).join(", ")})`,
+    );
+    assertEquals(filing.length, 5);
+    for (const row of filing) {
+      assertEquals(row, { placement: "playlist", playlistUrl: YT_REAL });
+    }
+
+    const again = await sweep();
+    assertEquals(again.folded, 0);
+    assertEquals(again.toArchive + again.toChannel + again.toPlaylist, 0);
+  },
+);
+
+dbTest("filing - a locked video isn't moved by a fold", async () => {
+  await sweep();
+  const [removed] = await autoVideos();
+  // You took one video out of the job's channel by hand.
+  await sequelize.query(
+    `DELETE FROM playlist_video_mappings
+     WHERE "playlistUrl" = ${quote(YT_AUTO)} AND "videoUrl" = ${
+      quote(removed)
+    }`,
+  );
+  await sweep();
+  const [locked] = await rows<{ locked: boolean; placement: string }>(
+    `SELECT locked, placement FROM video_filing WHERE "videoUrl" = ${
+      quote(removed)
+    }`,
+  );
+  assertEquals(locked, { locked: true, placement: "archive" });
+
+  await addRealChannel();
+  const summary = await sweep();
+  assertEquals(summary.folded, 1);
+  assertEquals(
+    await count(
+      `SELECT COUNT(*) n FROM playlist_video_mappings
+       WHERE "videoUrl" = ${quote(removed)} AND "playlistUrl" = ${
+        quote(YT_REAL)
+      }`,
+    ),
+    0,
+    "the video you removed stays out",
+  );
+  const [still] = await rows<
+    { locked: boolean; placement: string; playlistUrl: string | null }
+  >(
+    `SELECT locked, placement, "playlistUrl" FROM video_filing
+     WHERE "videoUrl" = ${quote(removed)}`,
+  );
+  assertEquals(still, {
+    locked: true,
+    placement: "archive",
+    playlistUrl: null,
+  });
+});
+
+dbTest(
+  "filing - a removal just before a fold is kept, even when the real playlist has the video",
+  async () => {
+    await sweep();
+    const [removed] = await autoVideos();
+    // You took a video out of the job's channel, and no sweep has run since:
+    // its filing row is still unlocked and still points at the channel.
+    await sequelize.query(
+      `DELETE FROM playlist_video_mappings
+       WHERE "playlistUrl" = ${quote(YT_AUTO)} AND "videoUrl" = ${
+        quote(removed)
+      }`,
+    );
+    await addRealChannel();
+    // The real playlist already holds that video on its own.
+    await sequelize.query(
+      `INSERT INTO playlist_video_mappings (id, "videoUrl", "playlistUrl",
+         "positionInPlaylist", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid(), ${quote(removed)}, ${quote(YT_REAL)}, 9,
+         now(), now())`,
+    );
+
+    const summary = await sweep();
+    assertEquals(summary.folded, 1);
+    const [row] = await rows<
+      { locked: boolean; placement: string; playlistUrl: string | null }
+    >(
+      `SELECT locked, placement, "playlistUrl" FROM video_filing
+       WHERE "videoUrl" = ${quote(removed)}`,
+    );
+    // Locked into Archive, as the sweep would have, and not quietly filed
+    // into the real playlist where the existing mapping would hide it.
+    assertEquals(row, {
+      locked: true,
+      placement: "archive",
+      playlistUrl: null,
+    });
+  },
+);
+
+dbTest("filing - undo after a fold removes the moved mappings", async () => {
+  await sweep();
+  await addRealChannel();
+  await sweep();
+  const undone = await undoFiling({ apply: true });
+  assert(undone.mappingsRemoved > 0);
+  // Only the three real mappings the listing made are left in the playlist.
+  assertEquals(
+    await count(
+      `SELECT COUNT(*) n FROM playlist_video_mappings WHERE "playlistUrl" = ${
+        quote(YT_REAL)
+      }`,
+    ),
+    3,
+  );
+  assertEquals(
+    await count(
+      `SELECT COUNT(*) n FROM playlist_video_mappings WHERE "positionInPlaylist" < 0`,
+    ),
+    0,
+  );
+  assertEquals(
+    await count(
+      `SELECT COUNT(*) n FROM playlist_metadata WHERE origin = 'auto'`,
+    ),
+    0,
+  );
+  assertEquals(await count(`SELECT COUNT(*) n FROM video_filing`), 0);
+});
+
+dbTest(
+  "playlists - origin auto lists only job-made channels",
+  async () => {
+    await sweep();
+    // One more video into one channel, so "most videos first" has an order
+    // to show.
+    await sequelize.query(
+      `INSERT INTO playlist_video_mappings (id, "videoUrl", "playlistUrl",
+         "positionInPlaylist", "createdAt", "updatedAt")
+       SELECT gen_random_uuid(), "videoUrl", ${quote(YT_AUTO)}, -1, now(), now()
+       FROM video_metadata WHERE "videoUrl" = 'https://edge.example/v/3'`,
+    );
+    const found = await getplay({ origin: "auto" });
+    assertEquals(found.count, 3);
+    assert(found.rows.every((r) => r.origin === "auto"));
+    assert(found.rows.every((r) => r.playlistUrl.startsWith("auto:")));
+    assertEquals(found.rows[0].playlistUrl, YT_AUTO);
+    assertEquals(found.rows[0].videoCount, 6);
+    const counts = found.rows.map((r) => r.videoCount);
+    assertEquals(counts, [...counts].sort((a, b) => b - a));
+
+    // No origin is today's list, unchanged: no job-made row in it.
+    const todays = await getplay();
+    assert(!todays.rows.some((r) => r.origin === "auto"));
+    // And origin user narrows it to the same rows.
+    assertEquals((await getplay({ origin: "user" })).count, todays.count);
+  },
+);
+
+dbTest("filing - a sweep starts no listing", async () => {
+  const before = listings.length;
+  const stamps = () =>
+    rows(
+      `SELECT "playlistUrl", "monitoringType", "lastUpdatedByScheduler"
+       FROM playlist_metadata WHERE origin = 'user' ORDER BY "playlistUrl"`,
+    ).then(JSON.stringify);
+  const stampsBefore = await stamps();
+  await sweep();
+  await addRealChannel();
+  const afterAdd = await stamps();
+  await sweep();
+  // Nothing was handed to the listing queue, and no playlist was touched the
+  // way a listing touches one. Only Watch, set by you, indexes a channel.
+  assertEquals(listings.length, before);
+  assertEquals(await stamps(), afterAdd);
+  assert(stampsBefore !== afterAdd, "the added playlist shows up");
+  assertEquals(
+    await count(
+      `SELECT COUNT(*) n FROM playlist_metadata
+       WHERE origin = 'auto' AND "monitoringType" <> 'N/A'`,
+    ),
+    0,
+  );
+  // And the sweep's code has no way to start one.
+  for (const file of ["sweep.ts", "store.ts", "place.ts"]) {
+    const source = await Deno.readTextFile(
+      new URL(`../src/handlers/filing/${file}`, import.meta.url),
+    );
+    assert(!source.includes("listItemsConcurrently"), file);
+    assert(!source.includes("pipeline/listing"), file);
+  }
+});
 
 closeTest("channels db - close the connection");

@@ -109,6 +109,9 @@ export const PlaylistDisplayRequestSchema = z.object({
   // Which list: the user's playlists, or channels (theirs and the filing
   // job's). Absent keeps today's behaviour.
   kind: z.enum(["playlist", "channel"]).optional(),
+  // Whose rows: "auto" is only the filing job's channels, for the Unlisted
+  // left panel, most videos first. Absent keeps today's behaviour.
+  origin: z.enum(["user", "auto"]).optional(),
 });
 
 /**

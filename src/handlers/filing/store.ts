@@ -6,6 +6,7 @@ import {
   VideoFiling,
 } from "../../db/models.ts";
 import { MONITORED_TYPES } from "../pipeline/types.ts";
+import { withPlaylistCreateLock } from "../pipeline/playlist-records.ts";
 import { coreHostname } from "../pipeline/dedup.ts";
 import {
   isChannelLike,
@@ -16,6 +17,7 @@ import {
 } from "./place.ts";
 import { AUTO_PREFIX } from "./rules.ts";
 import type {
+  AutoChannelSample,
   FilingGroup,
   FilingStore,
   UndoCandidates,
@@ -244,14 +246,91 @@ export function createDbFilingStore(): FilingStore {
       });
     },
 
-    async markChannelLike(playlistUrls: string[]) {
-      // `silent` leaves updatedAt alone: Channels sorts on activity.
-      await PlaylistMetadata.update(
-        { kind: "channel", kindSetByFiling: true },
+    async loadAutoChannelSamples(): Promise<AutoChannelSample[]> {
+      // Any one video will do: every video in a job-made channel shares its
+      // channel key, which is what made the channel.
+      const rows = await sequelize.query<
         {
-          where: { playlistUrl: { [Op.in]: playlistUrls }, kind: "playlist" },
-          silent: true,
-        },
+          playlistUrl: string;
+          site: string;
+          channelKey: string | null;
+          channelHandle: string | null;
+        }
+      >(
+        `SELECT DISTINCT ON (p."playlistUrl") p."playlistUrl", v."site",
+                v."channelKey", v."channelHandle"
+         FROM playlist_metadata p
+         JOIN playlist_video_mappings m ON m."playlistUrl" = p."playlistUrl"
+         JOIN video_metadata v ON v."videoUrl" = m."videoUrl"
+         WHERE p."origin" = 'auto' AND v."site" IS NOT NULL
+         ORDER BY p."playlistUrl", (v."channelHandle" IS NULL), m."id"`,
+        { type: QueryTypes.SELECT },
+      );
+      return rows.map((r) => ({
+        ...r,
+        channelId: channelIdOf(r.channelKey, r.site),
+      }));
+    },
+
+    foldChannel({ autoUrl, playlistUrl }) {
+      // The same moves as a merge in Monitor channel (`promote` in
+      // channels.ts), and in the same order: children first, the auto row
+      // last, or ON DELETE SET NULL would read every video as removed by
+      // hand. The filed mappings keep their negative positions, so undo still
+      // finds and removes them.
+      return withPlaylistCreateLock(() =>
+        sequelize.transaction(async (transaction) => {
+          const replacements = { autoUrl, playlistUrl };
+          // A video you took out of the auto channel since the last sweep has
+          // an unlocked row and no mapping left. The sweep would lock it into
+          // Archive; retargeting it at the real playlist first would hide the
+          // removal whenever that playlist already holds the video, so lock it
+          // here the way the sweep would.
+          await sequelize.query(
+            `UPDATE video_filing f
+             SET "locked" = true, "placement" = 'archive', "playlistUrl" = NULL,
+                 "updatedAt" = NOW()
+             WHERE f."playlistUrl" = :autoUrl AND NOT f."locked"
+               AND NOT EXISTS (SELECT 1 FROM playlist_video_mappings m
+                               WHERE m."playlistUrl" = :autoUrl
+                                 AND m."videoUrl" = f."videoUrl")`,
+            { replacements, transaction },
+          );
+          // A locked video was taken out by you, and a video the real
+          // playlist already holds needs no second mapping: neither moves.
+          await sequelize.query(
+            `DELETE FROM playlist_video_mappings a
+             WHERE a."playlistUrl" = :autoUrl AND (
+               EXISTS (SELECT 1 FROM playlist_video_mappings t
+                       WHERE t."playlistUrl" = :playlistUrl
+                         AND t."videoUrl" = a."videoUrl")
+               OR EXISTS (SELECT 1 FROM video_filing f
+                          WHERE f."videoUrl" = a."videoUrl" AND f."locked"))`,
+            { replacements, transaction },
+          );
+          const [, moved] = await PlaylistVideoMapping.update(
+            { playlistUrl },
+            { where: { playlistUrl: autoUrl }, transaction, returning: true },
+          );
+          await VideoFiling.update(
+            { placement: "playlist", playlistUrl },
+            {
+              where: { playlistUrl: autoUrl, locked: false },
+              transaction,
+            },
+          );
+          // A locked row stays out, as a plain Archive row: the channel it
+          // pointed at is about to go.
+          await VideoFiling.update(
+            { placement: "archive", playlistUrl: null },
+            { where: { playlistUrl: autoUrl, locked: true }, transaction },
+          );
+          await PlaylistMetadata.destroy({
+            where: { playlistUrl: autoUrl, origin: "auto" },
+            transaction,
+          });
+          return moved.length;
+        })
       );
     },
 

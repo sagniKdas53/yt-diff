@@ -535,6 +535,13 @@
                       "playlist",
                       "channel"
                     ]
+                  },
+                  "origin": {
+                    "type": "string",
+                    "enum": [
+                      "user",
+                      "auto"
+                    ]
                   }
                 }
               }
@@ -1006,6 +1013,12 @@
                     "archive": {
                       "type": "number"
                     },
+                    "archiveSaved": {
+                      "type": "number"
+                    },
+                    "archiveLinks": {
+                      "type": "number"
+                    },
                     "all": {
                       "type": "number"
                     },
@@ -1018,6 +1031,8 @@
                     "bot",
                     "clips",
                     "archive",
+                    "archiveSaved",
+                    "archiveLinks",
                     "all",
                     "notSwept"
                   ]
