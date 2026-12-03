@@ -5,45 +5,105 @@ and no new nav. The two-panel app stays. `README.md` has the scope and the table
 of what the owner approved. **Build nothing that isn't in that table.** If a
 task seems to need a change the table doesn't list, stop and ask.
 
-The decisions are made and the plans carry the design. Your job is to execute
-one plan at a time.
+**Every approved step is built and merged (2026-12-03).** What is left is
+listed under "What remains" below: one open decision, review gaps, follow-ups,
+and the owner's deploy steps.
 
-## Where things stand (2026-11-16)
+## Where things stand (2026-12-03)
 
-| Item                   | State                                               |
-| :--------------------- | :-------------------------------------------------- |
-| 01 Player fixes        | Merged (yt-diff-react#129)                          |
-| 05 Unlisted filing     | Merged (#140)                                       |
-| 05c Filing follow-ups  | Merged (#145), without the kind override            |
-| Plans 05d, 05b, 02, 07 | Approved, not started                               |
-| Plans 03, 04, 06       | Dropped or not planned. Nothing of theirs was built |
-| Filing job             | Off everywhere. Run only against the seed database  |
-| Frontend `material`    | `ad26b3f`, which `master` points at                 |
-| Test baseline          | 592 backend unit, 50 backend database, 364 frontend |
-| Deployed to the Pi     | None of the above. The owner deploys                |
+| Item                   | State                                                                    |
+| :--------------------- | :----------------------------------------------------------------------- |
+| 01 Player fixes        | Merged (yt-diff-react#129)                                               |
+| 05 Unlisted filing     | Merged (#140)                                                            |
+| 05c Filing follow-ups  | Merged (#145), without the kind override                                 |
+| 05d Filing adjustments | Merged (#147, types yt-diff-react#141)                                   |
+| 07 Download queue      | Backend merged (#148, types yt-diff-react#142), drawer yt-diff-react#147 |
+| 05b Unlisted panel     | Merged (yt-diff-react#143)                                               |
+| 02 Small fixes         | Merged (yt-diff-react#145)                                               |
+| Plans 03, 04, 06       | Dropped or not planned. Nothing of theirs was built                      |
+| Quieter bot            | Merged (#149). Only uploaded files and the lost-messages notice buzz     |
+| Headless MCP           | Merged (yt-diff-mcp#1)                                                   |
+| Integration tests      | Merged (yt-diff-tests#5): Suite 17, live MCP suite, TC-14.7 fix          |
+| Filing job             | Off everywhere. Run only against the seed database                       |
+| Frontend `material`    | `7100886`, which `master` points at (#151)                               |
+| `validation` submodule | `59df559`, the merge of yt-diff-tests#5 (#150)                           |
+| CI                     | Works again. yt-diff-react runs on Node 22 (#144), as jsdom 31 needs     |
+| Deployed to the Pi     | None of the above. The owner deploys                                     |
+
+Test counts on the merged PRs: backend unit 600 (#147), 617 (#148) and 594
+(#149) on their own branches, against a 592 baseline, so master should be about
+627. `test:db` 55. Frontend 452 (yt-diff-react#147). E2E 103, live MCP 5, MCP
+unit 32. Re-run on master to confirm before using them as a baseline.
 
 Known and left alone: a video in a codec the browser can't decode, with playable
-audio, shows a black screen and no message. Two dependency updates are open and
-failing tests (jsdom 31, and a vite patch release).
+audio, shows a black screen and no message. The jsdom 31 and vite updates that
+were failing are merged (yt-diff-react#148 and the Dependabot PRs).
 
-## What to build, in order
+## What was built, in order
 
-| Step | Plan                                            | Repo     | Branch                     | Needs                |
-| :--- | :---------------------------------------------- | :------- | :------------------------- | :------------------- |
-| 1    | [05d](./05d-filing-adjustments.md) Tasks 1 to 5 | backend  | `fix/filing-adjustments`   | Nothing              |
-| 2    | [07](./07-download-queue.md) Tasks 1 to 5       | backend  | `feat/download-queue`      | Step 1's PR open     |
-| 3    | [05b](./05b-library-views.md)                   | frontend | `feat/unlisted-left-panel` | Step 1 merged        |
-| 4    | [02](./02-safe-cards-and-nav.md)                | frontend | `fix/approved-small-fixes` | Step 3 merged        |
-| 5    | [07](./07-download-queue.md) Task 6             | frontend | `feat/download-drawer`     | Steps 2 and 4 merged |
+| Step | Plan                                            | Repo     | Branch                     | PR                                 |
+| :--- | :---------------------------------------------- | :------- | :------------------------- | :--------------------------------- |
+| 1    | [05d](./05d-filing-adjustments.md) Tasks 1 to 5 | backend  | `fix/filing-adjustments`   | #147, types yt-diff-react#141      |
+| 2    | [07](./07-download-queue.md) Tasks 1 to 5       | backend  | `feat/download-queue`      | #148, types yt-diff-react#142      |
+| 3    | [05b](./05b-library-views.md)                   | frontend | `feat/unlisted-left-panel` | yt-diff-react#143                  |
+| 4    | [02](./02-safe-cards-and-nav.md)                | frontend | `fix/approved-small-fixes` | yt-diff-react#145                  |
+| 5    | [07](./07-download-queue.md) Task 6             | frontend | `feat/download-drawer`     | yt-diff-react#147                  |
 
-- 05d Task 0 is done: the kind override never reached `master`.
-- Steps 1 and 2 can't run at the same moment. `test:db` and the seed loader
-  share one port.
-- Steps 3, 4 and 5 edit the same components, so one at a time.
-- Each step ends in a PR. The owner merges. **Don't merge anything.**
-- A backend step that changes the API also opens a small frontend PR with the
-  regenerated types, and its backend PR bumps the `frontend` pointer to a commit
-  that has them. See "The generated-types test" under Traps.
+Outside the plans, from the same request: #149 (quieter bot), yt-diff-mcp#1
+(headless MCP), yt-diff-tests#5 (integration tests), and the pointer bumps #150
+and #151.
+
+## What remains
+
+### Decision for the owner
+
+- **Should a `/list` that changes the monitoring mode join a listing that is
+  already running?** Today a re-list of a playlist that is still being listed
+  joins the running listing. That listing read the feed before the request, so
+  the new request's changes (and its monitoring mode) aren't applied by it. This
+  is what made TC-14.7 flaky. The test now waits until no listing is running
+  (yt-diff-tests `6f6ecab`), but the app's behaviour is unchanged. The choices
+  are to keep joining, or to start a fresh listing (or queue one after the
+  running one) when the mode changes. Nothing is built until the owner picks.
+
+### Review gaps
+
+Codex hit its usage limit on 2026-12-03, so these were never reviewed by it.
+Ask it again (`@codex review`) once the limit resets. Anything it finds after a
+merge goes into a GitHub issue.
+
+- yt-diff-react#147 (download drawer): not reviewed at all.
+- yt-diff-react#143: the last fixes (`e3e3d10`, `16c09df`).
+- yt-diff-react#145: the last fixes (`d63901b`).
+
+Codex **did** review the last commit of #148 (`585cd7c`), but its two findings
+landed a minute after the merge and have no fix yet. Both are P2 races in the
+download queue:
+
+- **Restored downloads aren't deduplicated against newly paused URLs.** A
+  download accepted during a slow restore and paused before `load()` resolves
+  ends up next to its restored copy as two paused jobs for one URL. Cancelling
+  one can delete the other's partial file. Fix: skip saved downloads whose URL
+  is already in `pausedJobs` (`src/handlers/pipeline/index.ts`).
+- **Expiry doesn't hold its own URL reservation.** A Cancel during expiry's
+  file cleanup can finish and release the reservation while expiry's delete is
+  still pending, so a new download of that video can start and lose its partial
+  file. Fix: expiry holds a reservation until its cleanup ends, or Cancel
+  refuses an expiring job (`src/handlers/pipeline/job-control.ts`).
+
+### Small follow-ups, not approved
+
+- A link-only bot result (too big to upload) arrives as an edit and so doesn't
+  buzz. Pass `{ notify: true }` there if the owner wants it to (#149).
+- Two Codex findings on #140 (channel identity after Monitor channel, and
+  listing budgets on `/channels/monitor`). Check whether #145 or #147 covered
+  them before picking them up.
+
+### Owner, on the Pi
+
+Nothing is deployed. The steps per plan are in "After each step merges" below.
+After the deploy, any downloads that were queued or running come back
+**paused** in the drawer.
 
 ## How to run a step
 
@@ -171,6 +231,19 @@ There's no script for this in the repo. What worked:
   unnoticed this way. Check with
   `docker compose --env-file <rendered env> config | grep <NAME>`.
 
+- **Login is rate limited to 30 an hour per IP.** Running the e2e suite and
+  then the live MCP suite back to back drains it and gives 429s. On a local test
+  Valkey only, clear `rl:auth:127.0.0.1` between runs. Suite 14 needs
+  `MOCK_TUBE_DIR` pointing at mock-tube's `public` folder outside compose.
+- **Stacked PRs.** GitHub groups PRs based on each other into a stack. A stacked
+  PR can't be merged alone or retargeted until it is unstacked, which needs the
+  owner's OK. Prefer branching each frontend step from `material` after the one
+  before merges.
+- **When deno.land is blocked,** copy `deno.json` to `deno.local.json` with
+  `"std/": ...` replaced by `"std/assert/mod.ts": "jsr:@std/assert@1"`, run the
+  tests with `--config deno.local.json`, then delete it and
+  `git checkout deno.lock`. Don't commit either.
+
 ## After each step merges (owner, on the Pi)
 
 | Plan | Run                                                                       |
@@ -184,16 +257,16 @@ videos. Use the same method you use for `chapters:backfill` in the container.
 
 ## Progress
 
-| Plan                           | Branch(es)                 | PR                             | State       |
-| :----------------------------- | :------------------------- | :----------------------------- | :---------- |
-| 01 Playback fixes              | `fix/playback-failures`    | yt-diff-react#129              | Merged      |
-| 05 Unlisted filing             | `feat/unlisted-filing`     | #140, types: yt-diff-react#128 | Merged      |
-| 05c Filing follow-ups          | `fix/filing-follow-ups`    | #145, types: yt-diff-react#135 | Merged      |
-| 05d Filing adjustments         | `fix/filing-adjustments`   |                                | Not started |
-| 07 Download queue, backend     | `feat/download-queue`      |                                | Not started |
-| 05b Unlisted in the left panel | `feat/unlisted-left-panel` |                                | Not started |
-| 02 Approved small fixes        | `fix/approved-small-fixes` |                                | Not started |
-| 07 Download queue, drawer      | `feat/download-drawer`     |                                | Not started |
+| Plan                           | Branch(es)                 | PR                             | State  |
+| :----------------------------- | :------------------------- | :----------------------------- | :----- |
+| 01 Playback fixes              | `fix/playback-failures`    | yt-diff-react#129              | Merged |
+| 05 Unlisted filing             | `feat/unlisted-filing`     | #140, types: yt-diff-react#128 | Merged |
+| 05c Filing follow-ups          | `fix/filing-follow-ups`    | #145, types: yt-diff-react#135 | Merged |
+| 05d Filing adjustments         | `fix/filing-adjustments`   | #147, types: yt-diff-react#141 | Merged |
+| 07 Download queue, backend     | `feat/download-queue`      | #148, types: yt-diff-react#142 | Merged |
+| 05b Unlisted in the left panel | `feat/unlisted-left-panel` | yt-diff-react#143              | Merged |
+| 02 Approved small fixes        | `fix/approved-small-fixes` | yt-diff-react#145              | Merged |
+| 07 Download queue, drawer      | `feat/download-drawer`     | yt-diff-react#147              | Merged |
 
 The filing job hasn't been run or enabled anywhere but the seed database.
 

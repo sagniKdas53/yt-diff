@@ -1,5 +1,8 @@
 # 05d: Filing adjustments implementation plan (backend)
 
+> **2026-12-03:** merged as #147 (types yt-diff-react#141), Tasks 1 to 5. The
+> filing job is still off everywhere. The owner runs the dry run on the Pi.
+
 > **For agentic workers:** use superpowers:executing-plans inline. Read
 > `README.md` first. Steps use checkboxes.
 

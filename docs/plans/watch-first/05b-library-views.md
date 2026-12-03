@@ -1,5 +1,8 @@
 # 05b: Unlisted in the left panel implementation plan (frontend)
 
+> **2026-12-03:** merged as yt-diff-react#143. Codex never reviewed its last
+> fixes (`e3e3d10`, `16c09df`), because it hit its usage limit.
+
 > **For agentic workers:** use superpowers:executing-plans inline. Read
 > `README.md` first, above all "Approved, rejected, open". Steps use checkboxes.
 

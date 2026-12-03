@@ -117,25 +117,29 @@ of the waiting line and never interrupts one that is running.
 | A list title above the videos            | The search box already shows the playlist's name when nothing is typed in it |
 | Home, Library tabs, watch progress       | The redesign                                                                 |
 
-Nothing is waiting on the owner.
+### Open
+
+- Should a `/list` that changes the monitoring mode join a listing that is
+  already running? See "What remains" in `HANDOFF.md`.
 
 ## Order
 
-| Plan                                           | Delivers                                          | Repo     | State                     |
-| :--------------------------------------------- | :------------------------------------------------ | :------- | :------------------------ |
-| [01](./01-playback-fixes.md)                   | Failure screen, buffering, player basics          | frontend | Merged, yt-diff-react#129 |
-| [05](./05-unlisted-filing.md)                  | Filing job, views and filters                     | backend  | Merged, #140              |
-| [05c](./05c-filing-follow-ups.md)              | Tighter matching, two filters                     | backend  | Merged, #145              |
-| [05d](./05d-filing-adjustments.md)             | 5-video rule, folding, counts the left list needs | backend  | Not started               |
-| [05b](./05b-library-views.md)                  | UNLISTED swaps the left panel                     | frontend | Not started               |
-| [02](./02-safe-cards-and-nav.md)               | The approved small fixes                          | frontend | Not started               |
-| [07](./07-download-queue.md)                   | Queue order, pause and resume fixes               | both     | Approved, not started     |
-| [03](./03-formats-and-media-info.md)           | Remux, codec info                                 | both     | Not planned               |
-| [04](./04-progress-ownership-notifications.md) | Watch progress, owners, notifications             | both     | Dropped                   |
-| [06](./06-player-lift-and-home.md)             | Player lift, Home                                 | both     | Dropped                   |
+| Plan                                           | Delivers                                          | Repo     | State                                  |
+| :--------------------------------------------- | :------------------------------------------------ | :------- | :------------------------------------- |
+| [01](./01-playback-fixes.md)                   | Failure screen, buffering, player basics          | frontend | Merged, yt-diff-react#129              |
+| [05](./05-unlisted-filing.md)                  | Filing job, views and filters                     | backend  | Merged, #140                           |
+| [05c](./05c-filing-follow-ups.md)              | Tighter matching, two filters                     | backend  | Merged, #145                           |
+| [05d](./05d-filing-adjustments.md)             | 5-video rule, folding, counts the left list needs | backend  | Merged, #147                           |
+| [05b](./05b-library-views.md)                  | UNLISTED swaps the left panel                     | frontend | Merged, yt-diff-react#143              |
+| [02](./02-safe-cards-and-nav.md)               | The approved small fixes                          | frontend | Merged, yt-diff-react#145              |
+| [07](./07-download-queue.md)                   | Queue order, pause and resume fixes               | both     | Merged, #148 and yt-diff-react#147     |
+| [03](./03-formats-and-media-info.md)           | Remux, codec info                                 | both     | Not planned                            |
+| [04](./04-progress-ownership-notifications.md) | Watch progress, owners, notifications             | both     | Dropped                                |
+| [06](./06-player-lift-and-home.md)             | Player lift, Home                                 | both     | Dropped                                |
 
-Run 05d, then 05b, then 02. 05b and 02 edit the same components, so one at a
-time. 07 doesn't touch the others and can go whenever it's approved.
+Every approved plan is merged (2026-12-03). Nothing is deployed yet. What is
+left, including two unfixed review findings on #148, is under "What remains" in
+[`HANDOFF.md`](./HANDOFF.md).
 
 Which backend work from 05 and 05c is still needed is listed in
 [05d](./05d-filing-adjustments.md#what-the-merged-backend-work-is-still-for).
@@ -178,12 +182,12 @@ throwaway Postgres. **Phase 0a results and the storage audit:**
 
 | Scope    | Command                                                                 | Baseline           |
 | :------- | :---------------------------------------------------------------------- | :----------------- |
-| Backend  | `deno task test:unit`                                                   | 592 passed, ~20 s  |
-| Backend  | `deno task test:db` (needs Docker; loads `seed/` each test)             | 50 passed, ~2 min  |
+| Backend  | `deno task test:unit`                                                   | ~627, re-run on master |
+| Backend  | `deno task test:db` (needs Docker; loads `seed/` each test)             | 55 passed, ~2 min  |
 | Backend  | `deno task fmt:check && deno lint index.ts src/ tests/ scripts/`        |                    |
 | Backend  | `deno check index.ts src/ tests/ scripts/`                              |                    |
 | Frontend | `npx vitest run --project desktop tests/desktop/<file>` (during a task) |                    |
-| Frontend | `npx vitest run` (end of a task only)                                   | 364 passed, ~3 min |
+| Frontend | `npx vitest run` (end of a task only)                                   | 452 passed, ~3 min |
 | Frontend | `npm run lint && npm run typecheck`                                     |                    |
 
 Run frontend commands from `frontend/`.
