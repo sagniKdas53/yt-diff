@@ -117,6 +117,8 @@ const JobViewSchema = z.object({
   progress: TransferProgressSchema.nullable(),
   itemsIndexed: z.number().nullable(),
   startedAt: z.number(),
+  // A queued download you paused: it keeps its place in line.
+  held: z.boolean().optional(),
 });
 
 const TokenResponseSchema = z.object({
@@ -223,6 +225,8 @@ export const ResponseSchemas: Record<string, z.ZodType> = {
     bot: z.number(),
     clips: z.number(),
     archive: z.number(),
+    archiveSaved: z.number(),
+    archiveLinks: z.number(),
     all: z.number(),
     notSwept: z.number(),
   }),
@@ -323,18 +327,31 @@ export const ResponseSchemas: Record<string, z.ZodType> = {
   "/jobaction": z.object({
     status: z.literal("success"),
     id: z.string(),
-    action: z.enum(["pause", "resume", "cancel"]),
+    action: z.enum([
+      "pause",
+      "resume",
+      "cancel",
+      "move-up",
+      "move-down",
+      "move-top",
+      "move-bottom",
+      "pause-all",
+      "resume-all",
+    ]),
     // `not-allowed` is an answer, not an error: the UI offers pause only on a
     // running job, so reaching it means the poll it acted on was stale.
     outcome: z.enum([
       "paused",
       "resumed",
       "cancelled",
+      "moved",
       "not-allowed",
       "not-found",
     ]),
     partialDeleted: z.boolean().nullable(),
     detail: z.string().optional(),
+    // pause-all and resume-all: how many downloads it changed.
+    count: z.number().optional(),
   }),
   "/locate": z.object({
     videoUrl: z.string(),

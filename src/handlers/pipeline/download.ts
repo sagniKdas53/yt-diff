@@ -13,7 +13,7 @@ import {
   sep,
 } from "../../utils/path.ts";
 import { readChapters } from "./chapters.ts";
-import { Semaphore } from "./semaphore.ts";
+import { DownloadQueue } from "./download-queue.ts";
 import { resolveVideoPlaylist } from "./download-location.ts";
 import type {
   CancelOutcome,
@@ -54,6 +54,8 @@ const STDERR_TAIL_BYTES = 500;
 
 /** What the download pipeline exposes to the routes, the bot and the jobs. */
 export interface DownloadFlow {
+  /** Numbers later submissions after a job restored with this number. */
+  noteAcceptance: (queuePosition: number) => void;
   processDownloadRequest: (
     requestBody: DownloadRequestBody,
     response: HttpResponseLike,
@@ -68,11 +70,25 @@ export interface DownloadFlow {
   ) => Promise<{
     items: QueuedDownloadItem[];
     notIndexed: string[];
+    paused: string[];
   }>;
-  /** Re-enters the queue for a paused download, under the id it was given. */
-  resumeDownload: (job: PausedJob) => void;
+  /**
+   * Re-enters the queue for a paused download, under the id it was given and
+   * ahead of everything waiting. `after` is the paused run's exit: the resume
+   * waits for it, so two yt-dlp processes never hold one `.part`.
+   */
+  resumeDownload: (job: PausedJob, options?: { after?: Promise<void> }) => void;
+  /** The ordered line of waiting downloads, for job control. */
+  queue: DownloadQueue;
   syncExtras: (videoUrl: string) => Promise<SyncExtrasResult>;
   cancelDownload: (url: string) => CancelOutcome;
+}
+
+/** How a job joins the line; `carry` restores a resumed job's file fields. */
+interface StartOptions {
+  front?: boolean;
+  after?: Promise<void>;
+  carry?: Pick<DownloadProcessEntry, "savePath" | "fileName" | "destination">;
 }
 
 export function createDownloadFlow(
@@ -87,12 +103,22 @@ export function createDownloadFlow(
     ) => boolean;
     cleanupProcess: (processKey: string, pid: number | undefined) => void;
   },
+  options: {
+    /** True when a download for this URL is paused, waiting for a resume. */
+    isPaused?: (url: string) => boolean;
+    /** Called when the set of queued downloads changes, for persisting it. */
+    onJobsChanged?: () => void;
+  } = {},
 ) {
   const { safeEmit, buildSiteArgs, spawnPythonProcess, streamTextChunks } =
     deps;
-  const DownloadSemaphore = new Semaphore(
+  const isPaused = options.isPaused ?? (() => false);
+  const jobsChanged = options.onJobsChanged ?? (() => {});
+  // Ordered and keyed by job id, so a waiting download can be moved, held or
+  // taken out (plan 07). Extras sync shares these slots and joins at the back.
+  const queue = new DownloadQueue(
     config.queue.maxDownloads,
-    "DownloadSemaphore",
+    "DownloadQueue",
   );
   const { updateProcessActivity, setProcessStatus, cleanupProcess } =
     processManager;
@@ -122,9 +148,11 @@ export function createDownloadFlow(
   ): Promise<{
     items: QueuedDownloadItem[];
     notIndexed: string[];
+    paused: string[];
   }> {
     const videosToDownload: DownloadItem[] = [];
     const uniqueUrls = new Set();
+    const paused: string[] = [];
 
     for (const videoUrl of urlList) {
       if (uniqueUrls.has(videoUrl)) {
@@ -139,7 +167,18 @@ export function createDownloadFlow(
 
       if (!videoEntry) {
         logger.error("Video not found in database", { url: videoUrl });
-        return { items: [], notIndexed: [videoUrl] };
+        return { items: [], notIndexed: [videoUrl], paused: [] };
+      }
+
+      // A paused download keeps its partial file and its place in the drawer.
+      // A second request would start a fresh yt-dlp on the same `.part`, and
+      // the paused job could then never resume (plan 07, finding 7), so the
+      // answer is to resume it instead.
+      if (isPaused(videoUrl)) {
+        logger.info("Not queuing a paused video again", { url: videoUrl });
+        paused.push(videoUrl);
+        uniqueUrls.add(videoUrl);
+        continue;
       }
 
       let saveDirectory = videoEntry.saveDirectory ?? "";
@@ -184,11 +223,23 @@ export function createDownloadFlow(
       uniqueUrls.add(videoUrl);
     }
 
+    // Checked again here: the lookups above await, and a download paused in
+    // the meantime passed the check in the loop. Nothing awaits between here
+    // and registration, so this answer holds.
+    const stillFree = videosToDownload.filter((item) => {
+      if (!isPaused(item.url)) return true;
+      logger.info("Not queuing a video paused while it was looked up", {
+        url: item.url,
+      });
+      paused.push(item.url);
+      return false;
+    });
+
     // Assign queue positions and ids before starting downloads, so both are
     // included in the HTTP response and the socket events: the id is what the
     // drawer's pause, resume and cancel are addressed by from the moment the
     // job is accepted.
-    const itemsWithPositions: QueuedDownloadItem[] = videosToDownload.map(
+    const itemsWithPositions: QueuedDownloadItem[] = stillFree.map(
       (item) => ({
         ...item,
         queuePosition: ++queueSequence,
@@ -204,7 +255,7 @@ export function createDownloadFlow(
       itemCount: itemsWithPositions.length,
     });
 
-    return { items: itemsWithPositions, notIndexed: [] };
+    return { items: itemsWithPositions, notIndexed: [], paused };
   }
 
   async function processDownloadRequest(
@@ -212,7 +263,7 @@ export function createDownloadFlow(
     response: HttpResponseLike,
   ) {
     try {
-      const { items, notIndexed } = await resolveAndEnqueue(
+      const { items, notIndexed, paused } = await resolveAndEnqueue(
         requestBody.urlList,
         requestBody.playListUrl ?? "None",
       );
@@ -220,6 +271,13 @@ export function createDownloadFlow(
       if (notIndexed.length > 0) {
         return json(response, 404, {
           error: `Video with URL ${notIndexed[0]} is not indexed`,
+        });
+      }
+
+      if (paused.length > 0 && items.length === 0) {
+        return json(response, 409, {
+          error: "That video is paused; resume it.",
+          paused,
         });
       }
 
@@ -245,12 +303,13 @@ export function createDownloadFlow(
   async function downloadItemsConcurrently(
     items: QueuedDownloadItem[],
     maxConcurrent: number = 2,
+    start: StartOptions = {},
   ): Promise<boolean> {
     logger.trace(
       `Downloading ${items.length} videos concurrently (max ${maxConcurrent} concurrent)`,
     );
 
-    DownloadSemaphore.setMaxConcurrent(maxConcurrent);
+    queue.setMaxConcurrent(maxConcurrent);
 
     const uniqueItems = items.filter((item) => {
       const existingDownload = Array.from(downloadProcesses.values())
@@ -264,7 +323,7 @@ export function createDownloadFlow(
     logger.trace(`Filtered ${uniqueItems.length} unique items for download`);
 
     const downloadResults = await Promise.all(
-      uniqueItems.map((item) => downloadWithSemaphore(item)),
+      uniqueItems.map((item) => downloadWithSemaphore(item, start)),
     );
 
     const allSuccessful = downloadResults.every((result) =>
@@ -288,20 +347,54 @@ export function createDownloadFlow(
   /**
    * Re-enters the queue for a paused download.
    *
-   * The same path a fresh submission takes, with one difference: the id is the
-   * one the paused job already answered to, so the drawer keeps tracking the
-   * job it paused rather than losing it to a new one. The place in line is
-   * not carried over — the job is behind everything queued since it stopped.
+   * The same path a fresh submission takes, with two differences: the id is
+   * the one the paused job already answered to, so the drawer keeps tracking
+   * the job it paused, and it goes to the front of the waiting line. In the
+   * owner's words, "if a download is already running and parallelism is set
+   * to 1 it should be 2nd": it never interrupts a running download, and it
+   * doesn't wait behind everything queued since it stopped.
    */
-  function resumeDownload(job: PausedJob): void {
+  /**
+   * Acceptance numbers outlive the run that gave them: restored jobs keep
+   * theirs, so the counter starts past them or a new download would share or
+   * undercut an older job's number and jump ahead of it on Resume all.
+   */
+  function noteAcceptance(queuePosition: number): void {
+    if (Number.isFinite(queuePosition)) {
+      queueSequence = Math.max(queueSequence, queuePosition);
+    }
+  }
+
+  function resumeDownload(
+    job: PausedJob,
+    resume: { after?: Promise<void> } = {},
+  ): void {
     const item = job.item as DownloadItem;
-    void downloadItemsConcurrently([
-      { ...item, queuePosition: ++queueSequence, id: job.id },
-    ], config.queue.maxDownloads);
+    // The acceptance key is kept, not renumbered: Resume all orders by it, and
+    // a fresh number on each resume would reverse the order the next time.
+    noteAcceptance(job.queuePosition);
+    void downloadItemsConcurrently(
+      [
+        { ...item, queuePosition: job.queuePosition, id: job.id },
+      ],
+      config.queue.maxDownloads,
+      {
+        front: true,
+        after: resume.after,
+        // Until the new run reports them, these are the only record of where
+        // the partial files are; a save before then must not drop them.
+        carry: {
+          savePath: job.savePath,
+          fileName: job.fileName,
+          destination: job.destination,
+        },
+      },
+    );
   }
 
   async function downloadWithSemaphore(
     downloadItem: QueuedDownloadItem,
+    start: StartOptions = {},
   ): Promise<DownloadResult> {
     logger.trace(
       `Starting download with semaphore: ${JSON.stringify(downloadItem)}`,
@@ -324,46 +417,72 @@ export function createDownloadFlow(
       lastStdoutActivity: now,
       spawnTimeStamp: now,
       status: "pending",
+      ...start.carry,
     };
 
     const entryKey = `pending_${videoUrl}_${Date.now()}`;
     downloadProcesses.set(entryKey, downloadEntry);
+    jobsChanged();
+
+    /**
+     * A download cancelled before it held a slot has no process to kill, so it
+     * is reported here. The event is emitted rather than only returned, because
+     * whoever asked for this was waiting on it: a silent "stopped" is the
+     * failure this whole path exists to avoid. With the ordered queue this
+     * runs as soon as the cancel lands, not when the job's turn would have come
+     * (plan 07, finding 5).
+     */
+    const cancelledBeforeStart = (): DownloadResult => {
+      const reason = "Cancelled before it started";
+      logger.info("Dropping a cancelled download", { url: videoUrl });
+      safeEmit("download-failed", {
+        url: videoUrl,
+        title: videoTitle,
+        error: reason,
+      });
+      return {
+        url: videoUrl,
+        title: videoTitle,
+        status: "failed",
+        error: reason,
+      };
+    };
 
     try {
-      await DownloadSemaphore.acquire();
+      // A resume waits for the run it replaces to exit, so two yt-dlp
+      // processes never write one `.part` (plan 07, finding 6). The job is
+      // registered before the wait, so the drawer shows it and a cancel finds
+      // it the whole time. A pause in that window marks it held, and it
+      // joins the line held rather than taking a slot.
+      if (start.after) {
+        downloadEntry.awaitingExit = true;
+        try {
+          await start.after;
+        } finally {
+          delete downloadEntry.awaitingExit;
+        }
+      }
+      if (downloadEntry.cancelled) return cancelledBeforeStart();
+
+      const granted = await queue.enqueue(downloadItem.id, {
+        front: start.front,
+        held: downloadEntry.heldAt !== undefined,
+      });
+      if (!granted) return cancelledBeforeStart();
 
       try {
-        // A download cancelled while it was queued has no process to kill, so
-        // this is where the flag is spent. The event is emitted rather than
-        // only returned, because whoever asked for this was waiting on it:
-        // a silent "stopped" is the failure this whole path exists to avoid.
-        if (downloadEntry.cancelled) {
-          const reason = "Cancelled before it started";
-          logger.info("Dropping a cancelled download", { url: videoUrl });
-          safeEmit("download-failed", {
-            url: videoUrl,
-            title: videoTitle,
-            error: reason,
-          });
-          return {
-            url: videoUrl,
-            title: videoTitle,
-            status: "failed",
-            error: reason,
-          };
-        }
-
+        // Still read here: a cancel that raced the grant set the flag after
+        // the queue had already handed over the slot.
+        if (downloadEntry.cancelled) return cancelledBeforeStart();
         return await executeDownload(downloadItem, entryKey, downloadEntry);
       } finally {
-        DownloadSemaphore.release();
+        queue.release();
       }
     } finally {
       if (downloadProcesses.has(entryKey)) {
         downloadProcesses.delete(entryKey);
       }
-      if (downloadProcesses.size === 0) {
-        queueSequence = 0;
-      }
+      jobsChanged();
     }
   }
 
@@ -400,6 +519,8 @@ export function createDownloadFlow(
       }
 
       entry.cancelled = true;
+      // Out of the line now, so its failure event fires at once.
+      queue.remove(entry.id);
       outcome = "queued";
     }
 
@@ -443,6 +564,11 @@ export function createDownloadFlow(
         // What the source said it had, read from the same run. Null until the
         // before_dl extras line arrives.
         let offeredExtras: Set<ExtraKind> | null = null;
+        // Whether this run has reported its output path. Per run, not read off
+        // the entry: a resumed job carries the last run's path, and this run's
+        // own report has to replace it (the title, and so the name, can change
+        // while it was paused).
+        let reportedDestination = false;
         // A ring buffer rather than a log line: stderr is where the reason a
         // sidecar failed lives, and by the time anyone asks it has scrolled.
         const stderrTail: string[] = [];
@@ -578,9 +704,14 @@ export function createDownloadFlow(
                 // suppresses that one entirely, and there is one there.
                 const destination = /filePath:(.+)/.exec(output);
                 if (
-                  trackedEntry && destination?.[1] && !trackedEntry.destination
+                  trackedEntry && destination?.[1] && !reportedDestination
                 ) {
+                  reportedDestination = true;
                   trackedEntry.destination = destination[1].trim();
+                  // Saved now, not at the next queue change: a restart in the
+                  // middle of this transfer has to know where its partial is,
+                  // or a cancel of the restored job leaves the bytes behind.
+                  jobsChanged();
                 }
 
                 const itemTitle = /title:(.+)/m.exec(output);
@@ -607,8 +738,11 @@ export function createDownloadFlow(
                   // Also on the entry: a cancel deletes exactly the partials
                   // of this one file name, and this is the only place the run
                   // ever names it.
-                  if (trackedEntry) {
+                  if (
+                    trackedEntry && trackedEntry.fileName !== capturedFileName
+                  ) {
                     trackedEntry.fileName = capturedFileName;
+                    jobsChanged();
                   }
                   logger.debug(
                     `Filename in destination: ${finalFileName}, basename: ${capturedFileName}, DB title: ${videoTitle}`,
@@ -1130,7 +1264,9 @@ export function createDownloadFlow(
       (videoEntry.getDataValue("saveDirectory") ?? "").trim(),
     );
 
-    await DownloadSemaphore.acquire();
+    // Extras share the download slots and join at the back. The id is
+    // internal: an extras run isn't a job the drawer shows or acts on.
+    await queue.enqueue(`extras:${newJobId()}`);
     try {
       const { process: extrasProcess } = launchYtDlp({
         url: videoUrl,
@@ -1220,7 +1356,7 @@ export function createDownloadFlow(
         reason: null,
       };
     } finally {
-      DownloadSemaphore.release();
+      queue.release();
     }
   }
 
@@ -1256,7 +1392,9 @@ export function createDownloadFlow(
     processSyncExtrasRequest,
     resolveAndEnqueue,
     resumeDownload,
+    noteAcceptance,
     syncExtras,
     cancelDownload,
+    queue,
   } satisfies DownloadFlow;
 }

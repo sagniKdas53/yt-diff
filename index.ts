@@ -13,6 +13,7 @@ import {
 } from "./src/events.ts";
 import { createFileHandlers } from "./src/handlers/files.ts";
 import { createPlaylistHandlers } from "./src/handlers/playlists/index.ts";
+import { createValkeyJobStore } from "./src/handlers/pipeline/job-store.ts";
 import {
   createPipelineHandlers,
   downloadOptions,
@@ -414,12 +415,18 @@ const {
   getListingSnapshot,
   syncExtras,
   getListingQueueDepth,
+  restoreJobs,
+  startPausedExpiry,
+  flushJobs,
 } = createPipelineHandlers({
   safeEmit,
   buildSiteArgs,
   spawnPythonProcess,
   streamTextChunks,
   streamLines,
+}, {
+  // Queued and paused downloads survive a restart, and come back paused.
+  jobStore: createValkeyJobStore(redis),
 });
 
 function terminateChildProcesses() {
@@ -457,7 +464,11 @@ function shutdown() {
     Deno.exit(0);
   };
   const failsafe = setTimeout(exit, 5000);
-  botService.stop()
+  // Written before the processes go, so a running download is saved as
+  // paused with its partial file rather than forgotten.
+  flushJobs()
+    .catch(() => {})
+    .then(() => botService.stop())
     .catch((error: unknown) => {
       logger.warn("Bot did not stop cleanly", {
         error: error instanceof Error ? error.message : "Unknown error",
@@ -904,6 +915,9 @@ function handleRequest(
 
 async function bootstrapRuntime() {
   logger.info(`Server listening on ${config.publicOrigin}${config.urlBase}`);
+  // The saved queue comes back paused, so nothing starts by surprise after a
+  // deploy. Never fatal: without it the queue starts empty, as it used to.
+  void restoreJobs().then(() => startPausedExpiry());
   // I do not really know if calling these here is a good idea, but how else can I even do it?
   const start = Date.now();
   await sleep();

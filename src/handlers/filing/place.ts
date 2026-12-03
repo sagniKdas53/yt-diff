@@ -1,5 +1,6 @@
 import {
   AUTO_PREFIX,
+  CHANNEL_LIKE_MIN,
   CHANNEL_MIN_VIDEOS,
   CHANNEL_SHARE,
   CLIP_MAX_SECONDS,
@@ -129,7 +130,7 @@ export function isChannelLike(counts: Map<string, number>): boolean {
     total += count;
     if (owner !== UNKNOWN_OWNER && count > largest) largest = count;
   }
-  return largest >= CHANNEL_MIN_VIDEOS && largest / total >= CHANNEL_SHARE;
+  return largest >= CHANNEL_LIKE_MIN && largest / total >= CHANNEL_SHARE;
 }
 
 function unchanged(row: UnlistedRow): Placement | null {

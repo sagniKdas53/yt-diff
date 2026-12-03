@@ -31,6 +31,7 @@ import {
   viewForPlaylist,
 } from "../filing/views.ts";
 import {
+  AUTO_CHANNEL_ORDER,
   CHANNEL_ACTIVITY_ORDER,
   PLAYLIST_LIST_COLUMNS,
   playlistKindWhere,
@@ -124,7 +125,7 @@ export function createQueryHandlers(_deps: PlaylistHandlerDependencies) {
       );
 
       const playlistWhere: PlaylistWhereShape = {
-        ...playlistKindWhere(requestBody.kind),
+        ...playlistKindWhere(requestBody.kind, requestBody.origin),
       };
 
       const queryOptions: FindAndCountOptions = {
@@ -135,7 +136,11 @@ export function createQueryHandlers(_deps: PlaylistHandlerDependencies) {
         limit: pageSize,
         offset: startIndex,
         // Channels come newest activity first unless a sort was asked for.
-        order: requestBody.kind === "channel" && requestBody.sort === undefined
+        order: requestBody.sort !== undefined
+          ? [[sortBy, sortDirection]]
+          : requestBody.origin === "auto"
+          ? AUTO_CHANNEL_ORDER
+          : requestBody.kind === "channel"
           ? CHANNEL_ACTIVITY_ORDER
           : [[sortBy, sortDirection]],
       };

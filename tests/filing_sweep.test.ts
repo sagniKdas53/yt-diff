@@ -9,8 +9,11 @@ import {
 } from "../src/db/models.ts";
 import { createDbFilingStore } from "../src/handlers/filing/store.ts";
 import {
+  type AutoChannelSample,
   type FilingGroup,
   type FilingStore,
+  type Fold,
+  planFolds,
   runFilingSweep,
   type UndoCandidates,
   undoFiling,
@@ -64,13 +67,15 @@ function fakeStore(
     undo?: UndoCandidates;
     withoutFacets?: number;
     failOn?: string;
+    samples?: AutoChannelSample[];
+    failFold?: boolean;
   } = {},
 ) {
   const calls = {
     order: [] as string[],
     ownersGiven: [] as Array<Map<string, Map<string, number>>>,
     groups: [] as FilingGroup[],
-    marked: [] as string[][],
+    folds: [] as Fold[],
     undone: [] as UndoPlan[],
   };
   const store: FilingStore = {
@@ -93,9 +98,15 @@ function fakeStore(
       calls.groups.push(group);
       return Promise.resolve();
     },
-    markChannelLike: (urls) => {
-      calls.marked.push(urls);
-      return Promise.resolve();
+    loadAutoChannelSamples: () => {
+      calls.order.push("loadAutoChannelSamples");
+      return Promise.resolve(data.samples ?? []);
+    },
+    foldChannel: (fold) => {
+      calls.order.push("foldChannel");
+      if (data.failFold) return Promise.reject(new Error("boom"));
+      calls.folds.push(fold);
+      return Promise.resolve(2);
     },
     loadUndoCandidates: () =>
       Promise.resolve(
@@ -126,19 +137,19 @@ Deno.test("filing sweep - a dry run returns the summary and writes nothing", asy
     rows: [
       row({ durationSeconds: 10 }),
       row(),
-      ...longVideos("a.example:acct", 3),
+      ...longVideos("a.example:acct", 5),
     ],
     owners: new Map([["https://p", new Map([["a", 9], ["b", 1]])]]),
   });
   const summary = await runFilingSweep({ apply: false }, store);
-  assertEquals(summary.considered, 5);
+  assertEquals(summary.considered, 7);
   assertEquals(summary.toClips, 1);
   assertEquals(summary.toArchive, 1);
-  assertEquals(summary.toChannel, 3);
+  assertEquals(summary.toChannel, 5);
   assertEquals(summary.newChannels, 1);
   assertEquals(summary.channelLikePlaylists, 1);
   assertEquals(calls.groups.length, 0);
-  assertEquals(calls.marked.length, 0);
+  assertEquals(calls.folds.length, 0);
 });
 
 Deno.test("filing sweep - owner counts are read before anything is placed or written, and shape the playlists", async () => {
@@ -160,15 +171,13 @@ Deno.test("filing sweep - owner counts are read before anything is placed or wri
   );
   assertEquals(calls.ownersGiven.length, 1);
   assertEquals(calls.ownersGiven[0], owners);
-  // And the same read marks the channel-like playlists afterwards.
-  assertEquals(calls.marked, [["https://p"]]);
 });
 
 Deno.test("filing sweep - rows are stamped with the current rules version", async () => {
   const { store, calls } = fakeStore({ rows: [row({ durationSeconds: 10 })] });
   await runFilingSweep({ apply: true }, store);
   assertEquals(calls.groups[0].rulesVersion, RULES_VERSION);
-  assertEquals(RULES_VERSION, 2);
+  assertEquals(RULES_VERSION, 3);
 });
 
 Deno.test("filing sweep - a filed mapping's position is minus its added time in seconds, never positive", async () => {
@@ -178,14 +187,14 @@ Deno.test("filing sweep - a filed mapping's position is minus its added time in 
   assert(filedPosition(new Date(500)) < 0);
 
   const { store, calls } = fakeStore({
-    rows: longVideos("a.example:acct", 3).map((r) => ({
+    rows: longVideos("a.example:acct", 5).map((r) => ({
       ...r,
       addedAt: added,
     })),
   });
   await runFilingSweep({ apply: true }, store);
   const items = calls.groups.flatMap((g) => g.items);
-  assertEquals(items.length, 3);
+  assertEquals(items.length, 5);
   for (const item of items) {
     assertEquals(item.position, -Math.floor(added.getTime() / 1000));
   }
@@ -214,7 +223,7 @@ Deno.test("filing sweep - a video already in the playlist gets no second mapping
 });
 
 Deno.test("filing sweep - a new channel has the auto-channel values", async () => {
-  const { store, calls } = fakeStore({ rows: longVideos("a.example:acct", 3) });
+  const { store, calls } = fakeStore({ rows: longVideos("a.example:acct", 5) });
   await runFilingSweep({ apply: true }, store);
   const group = calls.groups.find((g) => g.playlistUrl !== null)!;
   assertEquals(group.playlistUrl, "auto:a.example:acct");
@@ -250,8 +259,8 @@ Deno.test("filing sweep - an existing auto playlist is reused, not created again
 Deno.test("filing sweep - one failing group is logged and the rest still run", async () => {
   const { store, calls } = fakeStore({
     rows: [
-      ...longVideos("a.example:bad", 3),
-      ...longVideos("a.example:good", 3),
+      ...longVideos("a.example:bad", 5),
+      ...longVideos("a.example:good", 5),
       row({ durationSeconds: 5 }),
     ],
     failOn: "auto:a.example:bad",
@@ -259,7 +268,7 @@ Deno.test("filing sweep - one failing group is logged and the rest still run", a
   const summary = await runFilingSweep({ apply: true }, store);
   assertEquals(summary.failedGroups, 1);
   // The failed group's rows are not counted as filed, so the next run retries.
-  assertEquals(summary.toChannel, 3);
+  assertEquals(summary.toChannel, 5);
   assertEquals(summary.toClips, 1);
   assertEquals(
     calls.groups.map((g) => g.playlistUrl).sort(),
@@ -288,8 +297,8 @@ Deno.test("filing sweep - a second run over filed rows changes nothing", async (
   assertEquals(calls.groups.length, 0);
 });
 
-Deno.test("filing sweep - a sweep marks channel-like playlists and reports rows it could not judge", async () => {
-  const { store, calls } = fakeStore({
+Deno.test("filing sweep - a sweep counts channel-like playlists without relabelling them, and reports rows it could not judge", async () => {
+  const { store } = fakeStore({
     rows: [],
     owners: new Map([
       ["https://dominant", new Map([["a", 9], ["b", 1]])],
@@ -298,7 +307,9 @@ Deno.test("filing sweep - a sweep marks channel-like playlists and reports rows 
     withoutFacets: 7,
   });
   const summary = await runFilingSweep({ apply: true }, store);
-  assertEquals(calls.marked, [["https://dominant"]]);
+  // The store has no way left to change a playlist's kind: the sweep only
+  // reads it, for matching.
+  assert(!("markChannelLike" in store));
   assertEquals(summary.channelLikePlaylists, 1);
   assertEquals(summary.withoutFacets, 7);
 });
@@ -691,4 +702,118 @@ Deno.test("filing sweep - a failing read surfaces to the caller", async () => {
     Error,
     "db down",
   );
+});
+
+// ---------------------------------------------------------------------------
+// 05d Task 2: a job-made channel folds into the real one
+// ---------------------------------------------------------------------------
+
+const realChannel = (over: Partial<KnownPlaylist> = {}): KnownPlaylist => ({
+  playlistUrl: "https://a.example/@acct/videos",
+  site: "a.example",
+  urlSegments: ["@acct", "videos"],
+  monitored: true,
+  createdAt: new Date("2025-01-01"),
+  channelLike: true,
+  ...over,
+});
+
+const autoRow = (over: Partial<KnownPlaylist> = {}): KnownPlaylist => ({
+  playlistUrl: "auto:a.example:acct-id",
+  site: "",
+  urlSegments: [],
+  monitored: false,
+  createdAt: new Date("2026-01-01"),
+  channelLike: true,
+  ...over,
+});
+
+const sample = (over: Partial<AutoChannelSample> = {}): AutoChannelSample => ({
+  playlistUrl: "auto:a.example:acct-id",
+  site: "a.example",
+  channelKey: "a.example:acct-id",
+  channelHandle: "acct",
+  channelId: "acct-id",
+  ...over,
+});
+
+Deno.test("filing fold - a job-made channel folds into a channel-like playlist for the same uploader", () => {
+  assertEquals(planFolds([sample()], [realChannel(), autoRow()]), [{
+    autoUrl: "auto:a.example:acct-id",
+    playlistUrl: "https://a.example/@acct/videos",
+  }]);
+});
+
+Deno.test("filing fold - nothing folds into a curated playlist, another site, or another auto channel", () => {
+  assertEquals(
+    planFolds([sample()], [realChannel({ channelLike: false }), autoRow()]),
+    [],
+  );
+  assertEquals(
+    planFolds([sample()], [realChannel({ site: "b.example" })]),
+    [],
+  );
+  assertEquals(
+    planFolds([sample()], [autoRow({
+      playlistUrl: "auto:a.example:other",
+      site: "a.example",
+      urlSegments: ["acct"],
+    })]),
+    [],
+  );
+});
+
+Deno.test("filing fold - a channel id matches when the handle doesn't", () => {
+  const byId = realChannel({
+    playlistUrl: "https://a.example/channel/acct-id",
+    urlSegments: ["channel", "acct-id"],
+  });
+  assertEquals(
+    planFolds([sample({ channelHandle: null })], [byId]),
+    [{
+      autoUrl: "auto:a.example:acct-id",
+      playlistUrl: "https://a.example/channel/acct-id",
+    }],
+  );
+});
+
+Deno.test("filing sweep - folds run before the videos are read, and a dry run only counts them", async () => {
+  const dry = fakeStore({ samples: [sample()], playlists: [realChannel()] });
+  const drySummary = await runFilingSweep({ apply: false }, dry.store);
+  assertEquals(drySummary.folded, 1);
+  assertEquals(dry.calls.folds, []);
+
+  const wet = fakeStore({
+    samples: [sample()],
+    playlists: [realChannel(), autoRow()],
+    rows: [row({ channelKey: "a.example:acct-id" })],
+  });
+  const summary = await runFilingSweep({ apply: true }, wet.store);
+  assertEquals(summary.folded, 1);
+  assertEquals(wet.calls.folds, [{
+    autoUrl: "auto:a.example:acct-id",
+    playlistUrl: "https://a.example/@acct/videos",
+  }]);
+  assert(
+    wet.calls.order.indexOf("foldChannel") <
+      wet.calls.order.indexOf("writeGroup"),
+  );
+  // The folded channel is gone, so a lone video from the account isn't
+  // placed back into it.
+  assert(
+    wet.calls.groups.every((g) => g.playlistUrl !== "auto:a.example:acct-id"),
+  );
+});
+
+Deno.test("filing sweep - a fold that fails is logged and the sweep goes on", async () => {
+  const { store, calls } = fakeStore({
+    samples: [sample()],
+    playlists: [realChannel(), autoRow()],
+    rows: [row({ durationSeconds: 10 })],
+    failFold: true,
+  });
+  const summary = await runFilingSweep({ apply: true }, store);
+  assertEquals(summary.folded, 0);
+  assertEquals(summary.toClips, 1);
+  assertEquals(calls.groups.length, 1);
 });

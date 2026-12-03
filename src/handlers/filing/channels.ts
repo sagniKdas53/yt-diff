@@ -19,15 +19,35 @@ import { AUTO_PREFIX } from "./rules.ts";
 // ---------------------------------------------------------------------------
 
 export type PlaylistKind = "playlist" | "channel";
+export type PlaylistOrigin = "user" | "auto";
 
 /**
  * Which playlist rows a list shows.
  *
- * No kind is the old behaviour: every row that holds a place in the list.
- * Channels are listed at any sortOrder, because the filing job's channels sit
- * at -1 to stay out of Reindex all and the Playlists list.
+ * No kind and no origin is the old behaviour: every row that holds a place in
+ * the list. Channels are listed at any sortOrder, because the filing job's
+ * channels sit at -1 to stay out of Reindex all and the Playlists list.
+ *
+ * `origin: "auto"` is the Unlisted left panel's channel rows: only what the
+ * job made, whatever its kind or sortOrder. `origin: "user"` narrows any of
+ * the other lists to your own rows.
  */
-export function playlistKindWhere(kind: PlaylistKind | undefined) {
+export function playlistKindWhere(
+  kind: PlaylistKind | undefined,
+  origin?: PlaylistOrigin,
+) {
+  if (origin === "auto") {
+    return {
+      origin: "auto",
+      ...(kind !== undefined ? { kind } : {}),
+      playlistUrl: { [Op.notIn]: ["None", "init"] },
+    };
+  }
+  const byKind = playlistKindByKind(kind);
+  return origin === "user" ? { ...byKind, origin: "user" } : byKind;
+}
+
+function playlistKindByKind(kind: PlaylistKind | undefined) {
   if (kind === "channel") {
     return {
       kind: "channel",
@@ -85,6 +105,16 @@ export const PLAYLIST_LIST_COLUMNS: Array<
     ),
     "channelUrl",
   ],
+];
+
+/**
+ * The job's channels in the left panel: most videos first, then newest
+ * activity, so the biggest groups sit at the top.
+ */
+export const AUTO_CHANNEL_ORDER: Order = [
+  [literal(`"videoCount"`), "DESC"],
+  [literal(`"latestAddedAt"`), "DESC NULLS LAST"],
+  ["playlistUrl", "ASC"],
 ];
 
 /** Channels come newest activity first, unless the caller asked for a sort. */

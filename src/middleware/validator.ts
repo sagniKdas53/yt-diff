@@ -109,6 +109,9 @@ export const PlaylistDisplayRequestSchema = z.object({
   // Which list: the user's playlists, or channels (theirs and the filing
   // job's). Absent keeps today's behaviour.
   kind: z.enum(["playlist", "channel"]).optional(),
+  // Whose rows: "auto" is only the filing job's channels, for the Unlisted
+  // left panel, most videos first. Absent keeps today's behaviour.
+  origin: z.enum(["user", "auto"]).optional(),
 });
 
 /**
@@ -266,11 +269,30 @@ export const CancelRequestBodySchema = z.object({
 
 export const JobActionRequestBodySchema = z.object({
   // Opaque, and the only handle a caller has on a job: the drawer reads it
-  // off `/queuestatus` and sends it straight back.
-  id: z.string().min(1, "Job id is required"),
-  /** The three things a job can be asked to do, and nothing else. */
-  action: z.enum(["pause", "resume", "cancel"]),
-});
+  // off `/queuestatus` and sends it straight back. Only pause-all and
+  // resume-all, which act on every download, go without one.
+  id: z.string().min(1, "Job id is required").optional(),
+  /**
+   * Pause, resume or cancel one job; move a queued download up, down, to the
+   * top or to the bottom of the line; or pause or resume every download.
+   */
+  action: z.enum([
+    "pause",
+    "resume",
+    "cancel",
+    "move-up",
+    "move-down",
+    "move-top",
+    "move-bottom",
+    "pause-all",
+    "resume-all",
+  ]),
+}).refine(
+  (body) =>
+    body.id !== undefined ||
+    body.action === "pause-all" || body.action === "resume-all",
+  { message: "Job id is required", path: ["id"] },
+);
 
 export const LocateRequestBodySchema = z.object({
   videoUrl: HttpUrlSchema,
