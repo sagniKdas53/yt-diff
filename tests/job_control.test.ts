@@ -1637,6 +1637,38 @@ Deno.test("jobs - resuming before the old yt-dlp exits undoes a pause made meanw
   }
 });
 
+Deno.test("jobs - a video paused while a request is being looked up is not queued again", async () => {
+  const h = buildHarness({ installVideoTable: true });
+  const videoTable = VideoMetadata as unknown as {
+    findOne: (options: unknown) => Promise<unknown>;
+  };
+  const stubbed = videoTable.findOne;
+  let lookups = 0;
+  // The first URL passes its paused check; it is paused while the second is
+  // being looked up, which is the window the final check has to cover.
+  videoTable.findOne = (options) => {
+    if (++lookups === 2) {
+      h.pausedJobs.set(
+        "p",
+        pausedDownload({ id: "p", url: URLS[0], savePath: h.savePath }),
+      );
+    }
+    return stubbed(options);
+  };
+  try {
+    const result = await h.flow.resolveAndEnqueue(URLS.slice(0, 2), "None");
+    assertEquals(result.items.map((i) => i.url), [URLS[1]]);
+    assertEquals(result.paused, [URLS[0]]);
+    assertEquals(
+      [...h.downloads.values()].map((e) => e.url),
+      [URLS[1]],
+    );
+  } finally {
+    videoTable.findOne = stubbed;
+    h.restore();
+  }
+});
+
 Deno.test("jobs - a paused video isn't queued again; the answer is to resume it", async () => {
   await withOneSlot(async (h, [first]) => {
     h.control.pauseJob(first);

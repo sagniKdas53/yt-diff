@@ -223,11 +223,23 @@ export function createDownloadFlow(
       uniqueUrls.add(videoUrl);
     }
 
+    // Checked again here: the lookups above await, and a download paused in
+    // the meantime passed the check in the loop. Nothing awaits between here
+    // and registration, so this answer holds.
+    const stillFree = videosToDownload.filter((item) => {
+      if (!isPaused(item.url)) return true;
+      logger.info("Not queuing a video paused while it was looked up", {
+        url: item.url,
+      });
+      paused.push(item.url);
+      return false;
+    });
+
     // Assign queue positions and ids before starting downloads, so both are
     // included in the HTTP response and the socket events: the id is what the
     // drawer's pause, resume and cancel are addressed by from the moment the
     // job is accepted.
-    const itemsWithPositions: QueuedDownloadItem[] = videosToDownload.map(
+    const itemsWithPositions: QueuedDownloadItem[] = stillFree.map(
       (item) => ({
         ...item,
         queuePosition: ++queueSequence,
