@@ -1574,6 +1574,69 @@ Deno.test("jobs - a resume waits for the paused yt-dlp to exit", async () => {
   }
 });
 
+Deno.test("jobs - a pause while a resume waits for the old yt-dlp holds it", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const slow = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    await tick();
+    // Not in the line yet, and Pause all still catches it.
+    assertEquals(h.control.pauseAll().count, 1);
+    assertEquals(stateOf(h, job.id)?.state, "paused");
+    exit.resolve({ success: false, code: 143, signal: "SIGTERM" });
+    await tick();
+    await tick();
+    assertEquals(spawns, 1, "the pause holds once the old run exits");
+    assert(h.flow.queue.isHeld(job.id), "it joined the line held");
+    assertEquals(h.control.resumeJob(job.id).outcome, "resumed");
+    await tick();
+    assertEquals(spawns, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
+Deno.test("jobs - resuming before the old yt-dlp exits undoes a pause made meanwhile", async () => {
+  const before = config.queue.maxDownloads;
+  config.queue.maxDownloads = 2;
+  const exit = Promise.withResolvers<Deno.CommandStatus>();
+  let spawns = 0;
+  const slow = () => {
+    spawns++;
+    const p = pendingProcess();
+    return spawns === 1 ? { ...p, status: exit.promise, kill: () => true } : p;
+  };
+  const h = buildHarness({ installVideoTable: true, spawnPythonProcess: slow });
+  try {
+    const { items: [job] } = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    await tick();
+    h.control.pauseJob(job.id);
+    h.control.resumeJob(job.id);
+    await tick();
+    assertEquals(h.control.pauseJob(job.id).outcome, "paused");
+    assertEquals(h.control.resumeJob(job.id).outcome, "resumed");
+    exit.resolve({ success: false, code: 143, signal: "SIGTERM" });
+    await tick();
+    await tick();
+    assertEquals(spawns, 2);
+  } finally {
+    config.queue.maxDownloads = before;
+    h.restore();
+  }
+});
+
 Deno.test("jobs - a paused video isn't queued again; the answer is to resume it", async () => {
   await withOneSlot(async (h, [first]) => {
     h.control.pauseJob(first);

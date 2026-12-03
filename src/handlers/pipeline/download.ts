@@ -440,12 +440,21 @@ export function createDownloadFlow(
       // A resume waits for the run it replaces to exit, so two yt-dlp
       // processes never write one `.part` (plan 07, finding 6). The job is
       // registered before the wait, so the drawer shows it and a cancel finds
-      // it the whole time.
-      if (start.after) await start.after;
+      // it the whole time. A pause in that window marks it held, and it
+      // joins the line held rather than taking a slot.
+      if (start.after) {
+        downloadEntry.awaitingExit = true;
+        try {
+          await start.after;
+        } finally {
+          delete downloadEntry.awaitingExit;
+        }
+      }
       if (downloadEntry.cancelled) return cancelledBeforeStart();
 
       const granted = await queue.enqueue(downloadItem.id, {
         front: start.front,
+        held: downloadEntry.heldAt !== undefined,
       });
       if (!granted) return cancelledBeforeStart();
 

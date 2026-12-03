@@ -51,16 +51,25 @@ export class DownloadQueue {
    * is what a resume gets: a download at 90% shouldn't wait behind everything
    * queued since it stopped. It never takes a slot from a running job.
    *
+   * `held` adds it already held, for a job paused before it could join.
+   *
    * An id already waiting is not added twice: the second call is answered
    * `false` at once, so a caller can't hold two places in line.
    */
-  enqueue(id: string, options: { front?: boolean } = {}): Promise<boolean> {
+  enqueue(
+    id: string,
+    options: { front?: boolean; held?: boolean } = {},
+  ): Promise<boolean> {
     if (this.line.some((w) => w.id === id)) {
       logger.warn(`${this.name}: ${id} is already waiting`);
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve) => {
-      const waiter: Waiter = { id, held: false, grant: resolve };
+      const waiter: Waiter = {
+        id,
+        held: options.held === true,
+        grant: resolve,
+      };
       if (options.front) this.line.unshift(waiter);
       else this.line.push(waiter);
       this.pump();

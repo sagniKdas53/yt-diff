@@ -129,10 +129,12 @@ function snapshot(
 ): JobView[] {
   const views = Array.from(entries, (entry) => {
     const view = jobView(entry, kind);
-    // A queued download you paused is still in line, holding its place.
-    return queue?.isHeld(entry.id)
-      ? { ...view, state: "paused" as const, held: true }
-      : view;
+    // A queued download you paused is still in line, holding its place; one
+    // paused while waiting to rejoin it will join held.
+    const waiting = entry as Partial<DownloadProcessEntry>;
+    const held = queue?.isHeld(entry.id) ||
+      (waiting.awaitingExit === true && waiting.heldAt !== undefined);
+    return held ? { ...view, state: "paused" as const, held: true } : view;
   });
   for (const job of pausedJobs.values()) {
     if (job.kind === kind) {
@@ -534,6 +536,27 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     if (download) {
       const { key, entry } = download;
       if (!entry.spawnedProcess) {
+        // A resume still waiting for its old run to exit is not in the line
+        // yet. Recorded on the entry, it joins the line held when the wait
+        // ends, instead of starting despite the pause.
+        if (entry.awaitingExit) {
+          if (entry.heldAt !== undefined) {
+            return notAllowed(id, "pause", "That job is already paused.");
+          }
+          entry.heldAt = Date.now();
+          logger.info("Held a resuming download before it rejoined", {
+            id,
+            url: entry.url,
+          });
+          safeEmit?.("job-paused", { id, url: entry.url });
+          jobsChanged();
+          return {
+            id,
+            action: "pause",
+            outcome: "paused",
+            partialDeleted: false,
+          };
+        }
         // A queued download is held where it stands: it keeps its place in
         // line and is skipped until you resume it (plan 07, finding 4).
         if (queue?.hold(id)) {
@@ -670,8 +693,21 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
           partialDeleted: null,
         };
       }
-      const live = findById(downloadProcesses, id) ??
-        findById(listProcesses, id);
+      const waiting = findById(downloadProcesses, id);
+      if (waiting?.entry.awaitingExit && waiting.entry.heldAt !== undefined) {
+        // Paused before it rejoined the line; it joins unheld now.
+        delete waiting.entry.heldAt;
+        logger.info("Released a held download", { id, url: waiting.entry.url });
+        safeEmit?.("job-resumed", { id, url: waiting.entry.url });
+        jobsChanged();
+        return {
+          id,
+          action: "resume",
+          outcome: "resumed",
+          partialDeleted: null,
+        };
+      }
+      const live = waiting ?? findById(listProcesses, id);
       if (live) {
         return notAllowed(id, "resume", "That job is not paused.");
       }
@@ -1056,6 +1092,11 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
     }
     for (const id of queue?.order() ?? []) {
       if (queue?.isHeld(id) && resumeJob(id).outcome === "resumed") count++;
+    }
+    // Held before they rejoined the line, so not in it to be found above.
+    for (const entry of [...downloadProcesses.values()]) {
+      if (!entry.awaitingExit || entry.heldAt === undefined) continue;
+      if (resumeJob(entry.id).outcome === "resumed") count++;
     }
     return {
       id: "*",

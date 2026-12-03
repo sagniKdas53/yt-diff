@@ -695,6 +695,12 @@ export interface DownloadProcessEntry extends ProcessLike, JobIdentity {
    * `pausedAt` so a restart does not make them new again.
    */
   heldAt?: number;
+  /**
+   * True while a resumed entry waits for the run it replaces to exit. It is
+   * not in the queue's line yet, so a pause in that window is recorded as
+   * `heldAt` and the entry joins the line held.
+   */
+  awaitingExit?: boolean;
   /** Where yt-dlp was told to write, and where its partial files are. */
   savePath?: string;
   /** Parsed from the run's own `fileName:` line; null until it arrives. */
