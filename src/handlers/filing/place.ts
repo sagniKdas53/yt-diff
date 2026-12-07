@@ -111,6 +111,8 @@ export function channelFromUploader(
 /**
  * A real playlist that carries this channel key. A job-made `auto:` row is
  * left out: a video joins one of those as a channel placement, further down.
+ * Only while it is still one account's videos: a playlist that took a key in
+ * a fold and has since become curated or mixed stops collecting them.
  */
 function matchChannelKey(
   channelKey: string | null,
@@ -118,7 +120,8 @@ function matchChannelKey(
 ): string | null {
   if (channelKey === null) return null;
   const matches = playlists.filter((p) =>
-    p.channelKey === channelKey && !p.playlistUrl.startsWith(AUTO_PREFIX)
+    p.channelKey === channelKey && p.channelLike &&
+    !p.playlistUrl.startsWith(AUTO_PREFIX)
   );
   return pickPreferred(matches);
 }

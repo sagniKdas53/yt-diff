@@ -628,6 +628,14 @@ Deno.test("filing place - a channel key match skips the job's own auto rows and 
     channelFromUploader(video, [older, watched]),
     "https://a.example/watched",
   );
+  // A playlist that took the key in a fold and is now curated or mixed
+  // doesn't collect the uploader's videos.
+  assertEquals(
+    channelFromUploader(video, [
+      playlist({ channelKey: "a.example:acct-id", channelLike: false }),
+    ]),
+    null,
+  );
   // Another account's key never matches.
   assertEquals(
     channelFromUploader(row({ channelKey: "a.example:other" }), [watched]),
