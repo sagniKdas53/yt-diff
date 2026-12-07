@@ -3,7 +3,7 @@ import { exists } from "../utils/fs.ts";
 import { join } from "../utils/path.ts";
 import type { VideoRecord } from "./store.ts";
 import type { BotRuntime, PendingSubmission } from "./runtime.ts";
-import { editAck, fail, settle } from "./replies.ts";
+import { editAck, fail, reply, settle } from "./replies.ts";
 
 /**
  * Looks up the row listing actually produced for a URL.
@@ -278,9 +278,18 @@ export async function deliverVideo(
         : outcome.reason === "upload_failed"
         ? `Upload failed, so here's a download link instead (${size}).`
         : `Download link (${size}).`;
+      // A link is the result itself, like an uploaded file, so it goes out as
+      // a new message that notifies. Editing the ack would deliver it without
+      // a sound or a banner, and Telegram never notifies for edits.
+      // The ack is closed out so it doesn't stay on "Downloading…"; if the new
+      // message can't be sent, the link goes into the ack so it isn't lost.
+      const text = withNote(`${why}\n${outcome.url}\n\nWatch it: ${playerUrl}`);
+      const sent = await reply(entry.adapter, entry.target, text, {
+        notify: true,
+      });
       await editAck(
         entry,
-        withNote(`${why}\n${outcome.url}\n\nWatch it: ${playerUrl}`),
+        sent ? `${video.title || "Done"}: link below.` : text,
       );
     } else {
       await editAck(
