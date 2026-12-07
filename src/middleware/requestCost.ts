@@ -36,12 +36,24 @@ function urlCount(body: CostableBody): number {
  * counter is blind to.
  */
 export function listingCost(body: CostableBody): number {
-  const perUrl = body.monitoringType === "Full" ||
-      body.monitoringType === "Refresh"
+  return config.rateLimit.weights.requestBase +
+    urlCount(body) * perListedUrl(body.monitoringType);
+}
+
+function perListedUrl(monitoringType: unknown): number {
+  return monitoringType === "Full" || monitoringType === "Refresh"
     ? config.rateLimit.weights.listFullScan
     : config.rateLimit.weights.listIncremental;
+}
 
-  return config.rateLimit.weights.requestBase + urlCount(body) * perUrl;
+/**
+ * Cost of Monitor channel: one listing of one channel, priced as `/list`
+ * would price that URL. The handler starts the listing itself rather than
+ * going through `/list`, so without this it would queue listing work for free.
+ */
+export function monitorChannelCost(body: CostableBody): number {
+  return config.rateLimit.weights.requestBase +
+    perListedUrl(body.monitoringType);
 }
 
 /**

@@ -1,6 +1,10 @@
 import type { z } from "zod";
 
-import { downloadCost, listingCost } from "../middleware/requestCost.ts";
+import {
+  downloadCost,
+  listingCost,
+  monitorChannelCost,
+} from "../middleware/requestCost.ts";
 import type { RequestContext } from "../middleware/rateLimit.ts";
 import type { HttpRequestLike, HttpResponseLike } from "../transport/http.ts";
 import {
@@ -255,7 +259,9 @@ export const API_ENDPOINTS: readonly ApiEndpoint[] = [
     summary: "Start monitoring a channel the filing job created.",
     handler: "processMonitorChannelRequest",
     schema: MonitorChannelRequestSchema,
-    admission: "none",
+    // It starts a channel listing, so it pays what `/list` would for one URL.
+    admission: "action",
+    cost: monitorChannelCost,
   },
   {
     kind: "authenticated",

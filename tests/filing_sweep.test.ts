@@ -235,6 +235,9 @@ Deno.test("filing sweep - a new channel has the auto-channel values", async () =
     sortOrder: -1,
     monitoringType: "N/A",
     saveDirectory: "",
+    // Kept on the row, so Monitor channel can rename the URL without losing
+    // which account it is.
+    channelKey: "a.example:acct",
   });
 });
 
@@ -775,6 +778,23 @@ Deno.test("filing fold - a channel id matches when the handle doesn't", () => {
       playlistUrl: "https://a.example/channel/acct-id",
     }],
   );
+});
+
+Deno.test("filing fold - an auto channel left beside a monitored one folds into it by key", () => {
+  // Before the key was kept, new videos from a monitored channel whose URL
+  // didn't name the uploader made a second auto channel. The next sweep
+  // folds that one back in.
+  const promoted = realChannel({
+    playlistUrl: "https://a.example/u/12345",
+    urlSegments: ["u", "12345"],
+    channelKey: "a.example:acct-id",
+  });
+  assertEquals(planFolds([sample({ channelHandle: "renamed" })], [promoted]), [
+    {
+      autoUrl: "auto:a.example:acct-id",
+      playlistUrl: "https://a.example/u/12345",
+    },
+  ]);
 });
 
 Deno.test("filing sweep - folds run before the videos are read, and a dry run only counts them", async () => {

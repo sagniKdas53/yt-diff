@@ -55,6 +55,12 @@ export interface KnownPlaylist {
    * for an uploader match, however its URL reads.
    */
   channelLike: boolean;
+  /**
+   * The channel key the job made this channel for, kept when Monitor channel
+   * renamed it from `auto:<key>` to the channel's URL. Null or absent for a
+   * playlist the job never made.
+   */
+  channelKey?: string | null;
 }
 
 export interface Placement {
@@ -72,9 +78,15 @@ function bare(value: string): string {
 }
 
 /**
- * The channel-like playlist whose URL names this uploader, on the same site.
+ * The channel-like playlist for this uploader.
  *
- * The handle is tried first, then the channel id, which finds a channel stored
+ * A channel the job made and you then monitored is found by the channel key
+ * it was made for, whatever URL it has now: that URL is scraped metadata, and
+ * it need not name the handle or id (a renamed handle, an id the site doesn't
+ * put in its URLs, a channel host that differs from the video's).
+ *
+ * Otherwise it is the one whose URL names the uploader, on the same site. The
+ * handle is tried first, then the channel id, which finds a channel stored
  * under an id-style URL. Only a playlist that is one account's videos can
  * match: a user's curated playlist often sits under their path, and matching
  * it would file every video they upload there.
@@ -86,11 +98,39 @@ export function channelFromUploader(
   row: UnlistedRow,
   playlists: KnownPlaylist[],
 ): string | null {
+  const byKey = matchChannelKey(row.channelKey, playlists);
+  if (byKey !== null) return byKey;
+
   const candidates = playlists.filter((p) =>
     p.channelLike && p.site === row.site
   );
   return matchSegment(row.channelHandle, candidates) ??
     matchSegment(row.channelId, candidates);
+}
+
+/**
+ * A real playlist that carries this channel key. A job-made `auto:` row is
+ * left out: a video joins one of those as a channel placement, further down.
+ */
+function matchChannelKey(
+  channelKey: string | null,
+  playlists: KnownPlaylist[],
+): string | null {
+  if (channelKey === null) return null;
+  const matches = playlists.filter((p) =>
+    p.channelKey === channelKey && !p.playlistUrl.startsWith(AUTO_PREFIX)
+  );
+  return pickPreferred(matches);
+}
+
+/** A monitored playlist wins, then the oldest. */
+function pickPreferred(matches: KnownPlaylist[]): string | null {
+  if (matches.length === 0) return null;
+  matches.sort((a, b) =>
+    Number(b.monitored) - Number(a.monitored) ||
+    a.createdAt.getTime() - b.createdAt.getTime()
+  );
+  return matches[0].playlistUrl;
 }
 
 function matchSegment(
@@ -101,16 +141,11 @@ function matchSegment(
   const wanted = bare(value);
   if (wanted === "" || URL_WORDS.has(wanted)) return null;
 
-  const matches = candidates.filter((p) =>
-    p.urlSegments.some((segment) => bare(segment) === wanted)
+  return pickPreferred(
+    candidates.filter((p) =>
+      p.urlSegments.some((segment) => bare(segment) === wanted)
+    ),
   );
-  if (matches.length === 0) return null;
-
-  matches.sort((a, b) =>
-    Number(b.monitored) - Number(a.monitored) ||
-    a.createdAt.getTime() - b.createdAt.getTime()
-  );
-  return matches[0].playlistUrl;
 }
 
 /** The `isChannelLike` bucket for videos whose owner isn't known. */
