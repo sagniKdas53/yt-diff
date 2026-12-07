@@ -1,5 +1,8 @@
 # 02: Approved small fixes implementation plan (frontend)
 
+> **2026-12-03:** merged as yt-diff-react#145. Codex never reviewed its last
+> fixes (`d63901b`), because it hit its usage limit.
+
 > **For agentic workers:** use superpowers:executing-plans inline. Read
 > `README.md` first, above all "Approved, rejected, open". Steps use checkboxes.
 
