@@ -6,8 +6,8 @@ of what the owner approved. **Build nothing that isn't in that table.** If a
 task seems to need a change the table doesn't list, stop and ask.
 
 **Every approved step is built and merged (2026-12-03).** What is left is
-listed under "What remains" below: one open decision, review gaps, follow-ups,
-and the owner's deploy steps.
+listed under "What remains" below: review gaps, follow-ups, and the owner's
+deploy steps. The one open decision was settled on 2026-12-07.
 
 ## Where things stand (2026-12-03)
 
@@ -55,16 +55,15 @@ and #151.
 
 ## What remains
 
-### Decision for the owner
+### Decided: a `/list` that changes the monitoring mode mid-listing
 
-- **Should a `/list` that changes the monitoring mode join a listing that is
-  already running?** Today a re-list of a playlist that is still being listed
-  joins the running listing. That listing read the feed before the request, so
-  the new request's changes (and its monitoring mode) aren't applied by it. This
-  is what made TC-14.7 flaky. The test now waits until no listing is running
-  (yt-diff-tests `6f6ecab`), but the app's behaviour is unchanged. The choices
-  are to keep joining, or to start a fresh listing (or queue one after the
-  running one) when the mode changes. Nothing is built until the owner picks.
+The owner decided on 2026-12-07. A listing that is already running finishes
+with the mode it arrived with. A `/list` for the same playlist with a different
+mode waits for it and then runs as a second listing, which applies the new mode.
+A repeat with the same mode is skipped (it joins the running listing). Before
+this, a different mode started straight away beside the running listing, and a
+same-mode repeat joined it. Built in the PR that adds `createSequencer`
+(`src/handlers/pipeline/singleflight.ts`), used by `listOnce` in `listing.ts`.
 
 ### Review gaps
 

@@ -1,5 +1,8 @@
 import { assert, assertEquals } from "std/assert/mod.ts";
-import { createSingleFlight } from "../src/handlers/pipeline/singleflight.ts";
+import {
+  createSequencer,
+  createSingleFlight,
+} from "../src/handlers/pipeline/singleflight.ts";
 
 /**
  * Observed on 2026-09-04: the same playlist was submitted twice, twenty-one
@@ -145,3 +148,76 @@ Deno.test("singleFlight - a burst of identical submissions runs once", async () 
   first.release(42);
   assertEquals(await Promise.all(joined), Array(20).fill(42));
 });
+
+Deno.test("sequencer - a second run on the same resource waits for the first", async () => {
+  const seq = createSequencer();
+  const first = gate<string>();
+  const order: string[] = [];
+
+  const a = seq.run("playlist-1", () => {
+    order.push("a");
+    return first.promise;
+  });
+  const b = seq.run("playlist-1", () => {
+    order.push("b");
+    return Promise.resolve("b");
+  });
+
+  await Promise.resolve();
+  assertEquals(order, ["a"]);
+  assertEquals(seq.waiting, 1);
+
+  first.release("a");
+  assertEquals(await a, "a");
+  assertEquals(await b, "b");
+  assertEquals(order, ["a", "b"]);
+  assertEquals(seq.waiting, 0);
+  await Promise.resolve();
+  assertEquals(seq.busy("playlist-1"), false, "released once all settled");
+});
+
+Deno.test("sequencer - a failed run still lets the next one start", async () => {
+  const seq = createSequencer();
+  const a = seq.run("p", () => Promise.reject(new Error("boom")));
+  const b = seq.run("p", () => Promise.resolve("ran"));
+  let failed = false;
+  await a.catch(() => (failed = true));
+  assert(failed);
+  assertEquals(await b, "ran");
+});
+
+Deno.test("sequencer - different resources run side by side", () => {
+  const seq = createSequencer();
+  const first = gate<string>();
+  let started = 0;
+  seq.run("p1", () => {
+    started++;
+    return first.promise;
+  });
+  seq.run("p2", () => {
+    started++;
+    return Promise.resolve("x");
+  });
+  assertEquals(started, 2);
+  assertEquals(seq.waiting, 0);
+  first.release("done");
+});
+
+Deno.test("sequencer - an early run finishing does not drop a later one", async () => {
+  const seq = createSequencer();
+  const first = gate<string>();
+  const second = gate<string>();
+  seq.run("p", () => first.promise);
+  const b = seq.run("p", () => second.promise);
+  first.release("a");
+  await tick();
+  assert(seq.busy("p"), "the second run still holds the resource");
+  second.release("b");
+  await b;
+  await tick();
+  assertEquals(seq.busy("p"), false);
+});
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}

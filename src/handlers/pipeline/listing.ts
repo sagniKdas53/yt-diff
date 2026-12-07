@@ -25,7 +25,12 @@ import { ProcessExitCodes } from "./types.ts";
 import { isSiteXDotCom, normalizeUrl } from "../../utils/url.ts";
 import type { ProcessStatus, ProcessStatusOptions } from "./process-manager.ts";
 import { chunkPlaylistLines, type PlaylistChunk } from "./chunks.ts";
-import { createSingleFlight, type SingleFlight } from "./singleflight.ts";
+import {
+  createSequencer,
+  createSingleFlight,
+  type Sequencer,
+  type SingleFlight,
+} from "./singleflight.ts";
 import { createYtDlpLauncher, type YtDlpLauncher } from "./ytdlp.ts";
 import { fetchPlaylistItemsChunked } from "../youtube-api.ts";
 import { processStreamingVideoInformation } from "./ingest-chunk.ts";
@@ -55,6 +60,13 @@ export interface ListingRuntime {
    * listing is invisible and the same URL can be queued repeatedly.
    */
   inFlight: SingleFlight<ListingResult>;
+  /**
+   * One listing per URL at a time. A request for a different monitoring mode
+   * is different work, so it does not join through `inFlight`; it waits here
+   * for the listing already running on that URL to finish, then runs with its
+   * own mode.
+   */
+  perUrl: Sequencer;
   /**
    * Job ids cancelled while their run was still queued for a slot.
    *
@@ -126,14 +138,19 @@ export function createListingRuntime(
     listProcesses,
     semaphore: new Semaphore(config.queue.maxListings, "ListingSemaphore"),
     inFlight: createSingleFlight<ListingResult>(),
+    perUrl: createSequencer(),
     updateProcessActivity: processManager.updateProcessActivity,
     setProcessStatus: processManager.setProcessStatus,
   };
 }
 
-/** True listing backlog: items holding a slot plus those parked in the queue. */
+/**
+ * True listing backlog: items holding a slot, those parked in the queue, and
+ * those waiting for an earlier listing of the same URL to finish.
+ */
 export function getListingQueueDepth(rt: ListingRuntime): number {
-  return rt.listProcesses.size + rt.semaphore.pendingCount;
+  return rt.listProcesses.size + rt.semaphore.pendingCount +
+    rt.perUrl.waiting;
 }
 
 /**
@@ -235,6 +252,9 @@ export async function listItemsConcurrently(
  * second caller a result computed under the first one's watch mode. Requests
  * that agree on all three fields are genuinely the same request, which is the
  * case that was being queued twice.
+ *
+ * Requests that share the URL but not the mode do not join. They run one
+ * after the other instead; see `listOnce`.
  */
 function listingKey(item: ListingItem, isScheduledUpdate: boolean): string {
   return JSON.stringify([
@@ -244,7 +264,16 @@ function listingKey(item: ListingItem, isScheduledUpdate: boolean): string {
   ]);
 }
 
-/** Starts a listing, or joins the one already running or queued for it. */
+/**
+ * Starts a listing, joins the one already running or queued for it, or queues
+ * one behind it.
+ *
+ * Same URL and same mode: joins, so the repeat does no work of its own (the
+ * owner's "if it's added with the identical listing type, skip it"). Same URL,
+ * different mode: waits for the listing ahead of it to finish with the mode
+ * it arrived with, then runs as a second listing that applies the new mode.
+ * Before this the second one started straight away, beside the first.
+ */
 function listOnce(
   rt: ListingRuntime,
   item: ListingItem,
@@ -258,11 +287,20 @@ function listOnce(
       url: item.url,
       monitoringType: item.currentMonitoringType,
     });
+  } else if (rt.perUrl.busy(item.url)) {
+    logger.info(
+      "Another listing of this URL is under way, queuing this one after it",
+      { url: item.url, monitoringType: item.currentMonitoringType },
+    );
   }
 
   return rt.inFlight.run(
     key,
-    () => listWithSemaphore(rt, item, chunkSize, isScheduledUpdate, key),
+    () =>
+      rt.perUrl.run(
+        item.url,
+        () => listWithSemaphore(rt, item, chunkSize, isScheduledUpdate, key),
+      ),
   );
 }
 
