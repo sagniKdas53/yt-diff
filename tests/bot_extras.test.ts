@@ -35,6 +35,8 @@ interface Calls {
   captions: string[];
   /** Everything handed to editText. */
   edits: string[];
+  /** Every new text message, and whether it went out silently. */
+  sent: Array<{ text: string; silent: boolean }>;
   /** Every URL syncExtras was asked about. */
   synced: string[];
   /**
@@ -65,7 +67,10 @@ function adapter(calls: Calls): BotAdapter {
     maxUploadBytes: 50_000_000,
     start: () => Promise.resolve(),
     stop: () => Promise.resolve(),
-    sendText: () => Promise.resolve(REF),
+    sendText: (_to: unknown, text: string, options?: { silent?: boolean }) => {
+      calls.sent.push({ text, silent: options?.silent ?? false });
+      return Promise.resolve(REF);
+    },
     editText: (_ref: MessageRef, text: string) => {
       calls.edits.push(text);
       // The ack edit is the last thing deliverVideo does, so it doubles as
@@ -126,12 +131,14 @@ function store(submission: { canonicalUrl: string | null } | null): BotStore {
 function harness(
   syncResult: Partial<SyncExtrasResult> = {},
   submission: { canonicalUrl: string | null } | null = { canonicalUrl: URL },
+  outcome: Record<string, unknown> = { mode: "upload" },
 ): Harness {
   const { promise: delivered, resolve: markDelivered } = Promise
     .withResolvers<void>();
   const calls: Calls = {
     captions: [],
     edits: [],
+    sent: [],
     synced: [],
     delivered,
     markDelivered,
@@ -146,7 +153,7 @@ function harness(
       // partial note has to reach: captured at the delivery seam.
       deliver: (req: { caption: string }) => {
         calls.captions.push(req.caption);
-        return Promise.resolve({ mode: "upload" });
+        return Promise.resolve(outcome);
       },
       buildSignedUrl: () => "https://example.test/f",
       buildPlayerUrl: (videoUrl: string, playlistUrl: string | null) =>
@@ -273,6 +280,27 @@ Deno.test("download-done - a complete download's wording is untouched", async ()
   // no extra line. The ack gains only the player link.
   assertEquals(h.calls.captions, ["A video"]);
   assertEquals(h.calls.edits, [`A video\n\n${PLAYER_LINK}`]);
+});
+
+Deno.test("download-done - a link instead of a file arrives as a new message that notifies", async () => {
+  const h = harness({}, { canonicalUrl: URL }, {
+    mode: "signed_url",
+    url: "https://example.test/f",
+    sizeBytes: 100 * 1024 * 1024,
+    reason: "too_large",
+  });
+  await deliver(h, { partial: false, missingExtras: null, reason: null });
+
+  // Telegram never notifies for an edit, so the link (the result itself) has
+  // to be a fresh message, sent with sound like an uploaded file is.
+  assertEquals(h.calls.sent, [{
+    text:
+      "That's 100 MB — too big to upload here (limit 48 MB), so here's a download link instead.\nhttps://example.test/f\n\n" +
+      PLAYER_LINK,
+    silent: false,
+  }]);
+  // The ack is closed out instead of staying on its progress text.
+  assertEquals(h.calls.edits, ["A video: link below."]);
 });
 
 Deno.test("/sync <id> - resolves the submission and reports what it recovered", async () => {

@@ -24,8 +24,9 @@ export function clip(text: string): string {
  * ("Indexing…", "Queued for download…", a /list page): you are looking at the
  * chat already, so a sound and a banner add nothing. Progress and results are
  * edits of that same message, which Telegram never notifies for either. The
- * only messages that buzz are the ones that need you: an uploaded file, and
- * the notice that messages were lost while the bot was down.
+ * only messages that buzz are the ones that need you: an uploaded file, a
+ * download link sent in place of one, and the notice that messages were lost
+ * while the bot was down.
  */
 export async function reply(
   adapter: BotAdapter,
