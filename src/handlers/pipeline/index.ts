@@ -111,9 +111,15 @@ export function createPipelineHandlers(
       // Read after the load: these are the downloads asked for while it ran.
       // Bringing a saved copy back beside one would leave two jobs on one
       // file, and cancelling the paused copy would delete the live partial.
-      const live = new Set(
-        Array.from(downloadProcesses.values(), (entry) => entry.url),
-      );
+      // Paused ones count too: a download accepted and then paused before
+      // the load finished is in `pausedJobs`, not `downloadProcesses`, and
+      // its saved copy would be a second paused job for the same `.part`.
+      const live = new Set([
+        ...Array.from(downloadProcesses.values(), (entry) => entry.url),
+        ...Array.from(pausedJobs.values())
+          .filter((job) => job.kind === "download")
+          .map((job) => job.url),
+      ]);
       for (const job of saved) {
         if (pausedJobs.has(job.id)) continue;
         if (job.kind === "download" && live.has(job.url)) continue;

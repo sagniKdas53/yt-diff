@@ -1186,9 +1186,16 @@ export function createJobControl(deps: JobControlDependencies): JobControl {
       // Removed only once its files are gone: until then the record is what
       // keeps a new request for this video from writing the same `.part`.
       expiring.add(job.id);
+      // Its own hold on the video, not just the record's. A Cancel in this
+      // window drops the record and releases its reservation when its own
+      // delete is done, which can be before this one's is; without this a
+      // new download of the video could start then and lose its `.part` to
+      // the delete still running here.
+      const release = reserve(job.url);
       try {
         await deletePartials(job.id, job);
       } finally {
+        release();
         expiring.delete(job.id);
         if (pausedJobs.get(job.id) === job) pausedJobs.delete(job.id);
       }

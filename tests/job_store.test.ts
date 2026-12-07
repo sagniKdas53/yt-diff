@@ -224,6 +224,41 @@ Deno.test("restart - a download asked for while the queue loads wins over its sa
   assertEquals(saves.at(-1)!.map((j) => j.id).sort(), ["live", "p2"]);
 });
 
+Deno.test("restart - a download paused while the queue loads wins over its saved copy", async () => {
+  let finishLoad!: (jobs: PausedJob[]) => void;
+  const store: JobStore = {
+    load: () => new Promise((resolve) => (finishLoad = resolve)),
+    save: () => Promise.resolve(),
+  };
+  const pipeline = createPipelineHandlers(stubDeps, { jobStore: store });
+  const restoring = pipeline.restoreJobs();
+  // Asked for again while the load runs, then paused before it finishes:
+  // it is a paused job now, not a running one.
+  pipeline.downloadProcesses.set(
+    "k",
+    running({
+      url: paused().url,
+      id: "live",
+      spawnedProcess: {
+        pid: 1,
+        kill: () => true,
+        status: Promise.resolve({ success: false, code: 143, signal: null }),
+      } as never,
+    }) as never,
+  );
+  assertEquals(pipeline.pauseJob("live").outcome, "paused");
+  finishLoad([
+    paused(),
+    paused({ id: "p2", url: "https://www.youtube.com/watch?v=p2" }),
+  ]);
+  assertEquals(await restoring, 1);
+  // One paused job per video: the saved copy of "live" stayed out.
+  assertEquals(pipeline.getQueueSnapshot().map((v) => v.id).sort(), [
+    "live",
+    "p2",
+  ]);
+});
+
 Deno.test("restart - a failed load never overwrites the saved queue", async () => {
   let saves = 0;
   const store: JobStore = {

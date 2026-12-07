@@ -1914,6 +1914,53 @@ Deno.test("jobs - an expiring download keeps its URL reserved until its files ar
   }
 });
 
+Deno.test("jobs - a cancel during expiry does not free the video before expiry's delete is done", async () => {
+  const h = buildHarness({ installVideoTable: true });
+  const originalRemove = Deno.remove;
+  // Holds the first delete (expiry's) until told to go, so the cancel's own
+  // delete can finish first, which is the order the race needs.
+  const expiryDelete = Promise.withResolvers<void>();
+  let removes = 0;
+  Deno.remove = (async (...args: Parameters<typeof Deno.remove>) => {
+    if (removes++ === 0) await expiryDelete.promise;
+    return await originalRemove(...args);
+  }) as typeof Deno.remove;
+  try {
+    const now = Date.now();
+    write(h.savePath, [`${FILE_NAME}.part`]);
+    h.pausedJobs.set(
+      "a",
+      pausedDownload({
+        id: "a",
+        url: URLS[0],
+        savePath: h.savePath,
+        fileName: FILE_NAME,
+        pausedAt: now - 15 * 24 * 3600 * 1000,
+      }),
+    );
+    const expiring = h.control.expirePaused(now);
+    let expired = false;
+    void expiring.then(() => (expired = true));
+    while (removes === 0) await tick();
+    // Cancelled while expiry is still deleting: the cancel finishes first.
+    assertEquals((await h.control.cancelJob("a")).outcome, "cancelled");
+    assertEquals(expired, false, "expiry's delete is still pending");
+    // So the video stays reserved, and a new request for it is turned away
+    // instead of starting a `.part` the pending delete would remove.
+    assertEquals(h.control.isReserved(URLS[0]), true);
+    const again = await h.flow.resolveAndEnqueue([URLS[0]], "None");
+    assertEquals(again.items, []);
+    assertEquals(again.paused, [URLS[0]]);
+    expiryDelete.resolve();
+    await expiring;
+    assertEquals(h.control.isReserved(URLS[0]), false);
+  } finally {
+    Deno.remove = originalRemove;
+    expiryDelete.resolve();
+    h.restore();
+  }
+});
+
 Deno.test("cancel - a resume still waiting on the old yt-dlp deletes only after it exits", async () => {
   const before = config.queue.maxDownloads;
   config.queue.maxDownloads = 2;
