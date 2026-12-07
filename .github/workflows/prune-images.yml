@@ -56,24 +56,22 @@ jobs:
             ^pr-
             ^[0-9a-f]{40}$
 
-      - name: Prune old images from Docker Hub
-        uses: lostlink/docker-cleanup@v1.0.1
+      - uses: actions/checkout@v7
         with:
-          # Was `${{ secrets.DOCKERHUB_USERNAME }}` / `organization: ${{ github.repository_owner }}`,
-          # i.e. `sagniKdas53` — but the Docker Hub repository is `purevert/yt-diff`. The step
-          # addressed an account that does not exist, so it would have 404'd even with dry-run
-          # off. Both fields now match the login in docker-build-and-push.yml.
-          username: purevert
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          organization: purevert
-          repositories: "yt-diff"
-          sha-retention-days: 7
-          protected-tags: "master,main,dev,latest"
-          custom-patterns: |
-            {
-              "^[0-9]+\\.[0-9]+\\.[0-9]+$": 365,
-              "^sha-.*": 7
-            }
-          # Was hardcoded `true`, so this step had never actually deleted anything.
-          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-          verbose: true
+          sparse-checkout: .github/scripts
+
+      # Was lostlink/docker-cleanup@v1.0.1, which deleted nothing: its action.yml never handed the
+      # `custom-patterns` input to its script, and the script only matches `master-<sha>` tags, so
+      # every `sha-<sha>` tag survived (run 47894594724 listed all 61 tags as kept). The script
+      # only ever touches `sha-*` tags, so release tags, latest, master, main and dev are safe.
+      # Docker Hub repository is `purevert/yt-diff`, matching docker-build-and-push.yml.
+      - name: Prune old images from Docker Hub
+        env:
+          DOCKERHUB_NAMESPACE: purevert
+          DOCKERHUB_REPOSITORY: yt-diff
+          DOCKERHUB_USERNAME: purevert
+          # Needs a personal access token with the Delete scope.
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          KEEP_SHA: "7"
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: python3 .github/scripts/prune_dockerhub.py
