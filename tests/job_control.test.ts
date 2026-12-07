@@ -9,7 +9,9 @@ import {
 } from "../src/handlers/pipeline/job-control.ts";
 import {
   createListingRuntime,
+  getListingQueueDepth,
   type ListingRuntime,
+  listItemsConcurrently,
   resumeListing,
 } from "../src/handlers/pipeline/listing.ts";
 import { createProcessManager } from "../src/handlers/pipeline/process-manager.ts";
@@ -2021,4 +2023,146 @@ Deno.test("jobaction - moves and bulk actions route, and a missing id is not-fou
   assertEquals((await answer({ action: "pause-all" })).count, 2);
   assertEquals((await answer({ action: "pause" })).outcome, "not-found");
   assertEquals(calls, ["move-down:j", "pause-all"]);
+});
+
+/**
+ * The owner's rule for a `/list` that changes a playlist's monitoring mode while
+ * that playlist is still being listed (2026-12-07): the running listing finishes
+ * with the mode it arrived with, the new mode is applied by a second listing
+ * after it, and a repeat with the same mode is skipped.
+ *
+ * The second listing here is abandoned before it starts, so it settles as
+ * "cancelled" the moment it takes a slot and never reaches the database. That
+ * is enough to see when it would have started.
+ */
+Deno.test("listing - a new monitoring mode waits for the running listing of that URL", async () => {
+  const h = buildHarness();
+  try {
+    const running = Promise.withResolvers<ListingResult>();
+    h.listingRuntime.perUrl.run(PLAYLIST_URL, () => running.promise);
+
+    h.listingRuntime.abandon("list-end");
+    let settled = false;
+    const second = listItemsConcurrently(
+      h.listingRuntime,
+      [{
+        url: PLAYLIST_URL,
+        type: "playlist",
+        previousMonitoringType: "Start",
+        currentMonitoringType: "End",
+        jobId: "list-end",
+        reason: "Monitoring type changed",
+      }],
+      10,
+      false,
+    ).then((results) => {
+      settled = true;
+      return results;
+    });
+
+    await tick();
+    await tick();
+    assertEquals(settled, false, "must not start beside the running listing");
+    assertEquals(
+      h.listingRuntime.abandoned.has("list-end"),
+      true,
+      "has not even taken a slot yet",
+    );
+    assertEquals(
+      getListingQueueDepth(h.listingRuntime),
+      1,
+      "the waiting listing counts toward the backlog",
+    );
+
+    running.resolve({ url: PLAYLIST_URL, status: "completed" });
+    const results = await second;
+    assertEquals(results[0].status, "cancelled");
+    assertEquals(getListingQueueDepth(h.listingRuntime), 0);
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("listing - the second mode still runs when the listing ahead of it fails", async () => {
+  const h = buildHarness();
+  try {
+    const running = Promise.withResolvers<ListingResult>();
+    h.listingRuntime.perUrl.run(PLAYLIST_URL, () => running.promise)
+      .catch(() => {});
+
+    h.listingRuntime.abandon("list-end");
+    const second = listItemsConcurrently(
+      h.listingRuntime,
+      [{
+        url: PLAYLIST_URL,
+        type: "playlist",
+        currentMonitoringType: "End",
+        jobId: "list-end",
+        reason: "Monitoring type changed",
+      }],
+      10,
+      false,
+    );
+
+    running.reject(new Error("yt-dlp died"));
+    const results = await second;
+    assertEquals(results[0].status, "cancelled", "it ran once the first ended");
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("listing - the same monitoring mode joins the running listing", async () => {
+  const h = buildHarness();
+  try {
+    const item = {
+      url: PLAYLIST_URL,
+      type: "playlist" as const,
+      currentMonitoringType: "Start",
+      reason: "Monitoring type changed",
+    };
+    const running = Promise.withResolvers<ListingResult>();
+    const key = JSON.stringify([PLAYLIST_URL, "Start", false]);
+    h.listingRuntime.inFlight.run(key, () => running.promise);
+
+    const repeat = listItemsConcurrently(h.listingRuntime, [item], 10, false);
+    await tick();
+    assertEquals(
+      getListingQueueDepth(h.listingRuntime),
+      0,
+      "a repeat with the same mode queues nothing of its own",
+    );
+
+    running.resolve({ url: PLAYLIST_URL, status: "completed", title: "A" });
+    const results = await repeat;
+    assertEquals(results[0].title, "A", "it got the running listing's result");
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("listing - other URLs are not held up by a busy one", async () => {
+  const h = buildHarness();
+  try {
+    const running = Promise.withResolvers<ListingResult>();
+    h.listingRuntime.perUrl.run(PLAYLIST_URL, () => running.promise);
+
+    h.listingRuntime.abandon("other");
+    const results = await listItemsConcurrently(
+      h.listingRuntime,
+      [{
+        url: "https://mock-tube/playlist/other.rss",
+        type: "playlist",
+        currentMonitoringType: "End",
+        jobId: "other",
+        reason: "URL not found in database",
+      }],
+      10,
+      false,
+    );
+    assertEquals(results[0].status, "cancelled");
+    running.resolve({ url: PLAYLIST_URL, status: "completed" });
+  } finally {
+    h.restore();
+  }
 });

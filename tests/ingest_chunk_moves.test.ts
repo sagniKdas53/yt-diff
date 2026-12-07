@@ -463,6 +463,8 @@ function fakeRuntime(): ListingRuntime {
     semaphore: null as any,
     // deno-lint-ignore no-explicit-any
     inFlight: null as any,
+    // deno-lint-ignore no-explicit-any
+    perUrl: null as any,
     abandoned: new Set<string>(),
     abandon: (_jobId: string) => {},
     pausedRuns: new Set<string>(),

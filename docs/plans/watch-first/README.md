@@ -117,10 +117,11 @@ of the waiting line and never interrupts one that is running.
 | A list title above the videos            | The search box already shows the playlist's name when nothing is typed in it |
 | Home, Library tabs, watch progress       | The redesign                                                                 |
 
-### Open
+### Decided
 
-- Should a `/list` that changes the monitoring mode join a listing that is
-  already running? See "What remains" in `HANDOFF.md`.
+- A `/list` that changes the monitoring mode while that playlist is being listed
+  waits for the running listing, then runs with the new mode. The same mode is
+  skipped. See "What remains" in `HANDOFF.md`.
 
 ## Order
 

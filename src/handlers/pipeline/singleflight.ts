@@ -79,3 +79,64 @@ export function createSingleFlight<T>() {
 }
 
 export type SingleFlight<T> = ReturnType<typeof createSingleFlight<T>>;
+
+/**
+ * Runs work on one resource one after another, in the order it arrived.
+ *
+ * Single-flight answers "is this the same work?" and joins it. This answers
+ * the other half: different work on the same thing. A `/list` that changes a
+ * playlist's monitoring mode while that playlist is still being listed is not
+ * the same request (the key differs), so it never joined, and nothing kept it
+ * from running beside the first one: two yt-dlp walks of one playlist, each
+ * writing mappings and each setting the mode, with whichever finished last
+ * deciding what the playlist ended up as. The owner's rule (2026-12-07) is
+ * that the running listing finishes with the mode it arrived with, and the
+ * new mode is applied by a second listing after it. This is that "after".
+ *
+ * A later run starts once the one before it has settled, whether that run
+ * succeeded, failed or was stopped. Nothing here holds a semaphore slot while
+ * it waits, so a run parked behind another does not take a slot from an
+ * unrelated listing.
+ */
+export function createSequencer() {
+  const tails = new Map<string, Promise<unknown>>();
+  let waiting = 0;
+
+  return {
+    /** Runs `work` once every earlier run on `resource` has settled. */
+    run<T>(resource: string, work: () => Promise<T>): Promise<T> {
+      const previous = tails.get(resource);
+      let started: Promise<T>;
+      if (previous === undefined) {
+        started = work();
+      } else {
+        waiting++;
+        const settled = () => {
+          waiting--;
+          return work();
+        };
+        started = previous.then(settled, settled);
+      }
+      tails.set(resource, started);
+      // Identity-guarded, like single-flight's cleanup: a run that finishes
+      // after a later one queued behind it must not drop that later one.
+      const release = () => {
+        if (tails.get(resource) === started) tails.delete(resource);
+      };
+      started.then(release, release);
+      return started;
+    },
+
+    /** True while something is running or queued on `resource`. */
+    busy(resource: string): boolean {
+      return tails.has(resource);
+    },
+
+    /** Runs parked behind another run on the same resource. */
+    get waiting(): number {
+      return waiting;
+    },
+  };
+}
+
+export type Sequencer = ReturnType<typeof createSequencer>;
