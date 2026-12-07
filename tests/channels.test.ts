@@ -271,6 +271,32 @@ Deno.test("channels - the request is validated and the endpoint is registered", 
   assertEquals(endpoint.kind, "authenticated");
 });
 
+Deno.test("channels - Monitor pays the listing budgets that /list does", () => {
+  // It starts a channel listing itself, so without these it would be a way to
+  // queue listing work that neither the admission nor the work budget sees.
+  const endpoint = API_ENDPOINTS.find((e) => e.path === "/channels/monitor");
+  const list = API_ENDPOINTS.find((e) => e.path === "/list");
+  assert(endpoint?.kind === "authenticated" && list?.kind === "authenticated");
+  assertEquals(endpoint.admission, list.admission);
+  assert(endpoint.cost !== undefined, "Monitor channel has a work charge");
+
+  const cost = endpoint.cost as (body: AnyRecord) => number;
+  const listCost = list.cost as (body: AnyRecord) => number;
+  for (const monitoringType of ["Start", "End", "Full", "Refresh"]) {
+    // One channel costs what one URL in /list would.
+    assertEquals(
+      cost({ playlistUrl: AUTO, monitoringType }),
+      listCost({ urlList: [AUTO], monitoringType }),
+      monitoringType,
+    );
+  }
+  assert(
+    cost({ playlistUrl: AUTO, monitoringType: "Full" }) >
+      cost({ playlistUrl: AUTO, monitoringType: "End" }),
+    "a full scan costs more than an incremental one",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // seekPlaylistListTo
 // ---------------------------------------------------------------------------

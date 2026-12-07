@@ -288,6 +288,13 @@ export class PlaylistMetadata extends Model<
    * to put back only what the job changed, and not a promoted channel.
    */
   declare kindSetByFiling: CreationOptional<boolean>;
+  /**
+   * The `<site>:<id>` channel key the filing job made this channel for. It
+   * survives Monitor channel, which replaces the `auto:<key>` URL with the
+   * channel's real URL, so later Unlisted videos from that account still find
+   * it. Null for a playlist the job never made.
+   */
+  declare channelKey: CreationOptional<string | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
 }
@@ -350,10 +357,50 @@ PlaylistMetadata.init({
     defaultValue: false,
     comment: "The filing sweep flipped kind to channel; undo reverses it",
   },
+  channelKey: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    defaultValue: null,
+    comment: "The filing job's <site>:<id> key, kept after Monitor channel",
+  },
 }, {
   sequelize,
   modelName: "playlist_metadata",
 });
+
+/**
+ * Fills `playlist_metadata.channelKey` for rows made before the column
+ * existed. Idempotent, and cheap once done: both statements only touch rows
+ * whose key is still null.
+ *
+ *   - A job-made channel still under `auto:<key>` carries its key in its URL.
+ *   - A channel already promoted by Monitor channel lost that URL. Its videos
+ *     the job filed there still say so (`video_filing.placement = 'channel'`,
+ *     which only the job writes, and which the promotion moved along with the
+ *     rename), so the most common channel key among them is the one it had.
+ */
+export async function backfillPlaylistChannelKeys(): Promise<void> {
+  await sequelize.query(
+    `UPDATE playlist_metadata
+     SET "channelKey" = substr("playlistUrl", length('auto:') + 1)
+     WHERE "channelKey" IS NULL AND "origin" = 'auto'
+       AND "playlistUrl" LIKE 'auto:%'`,
+  );
+  await sequelize.query(
+    `UPDATE playlist_metadata p
+     SET "channelKey" = k."channelKey"
+     FROM (
+       SELECT DISTINCT ON (f."playlistUrl") f."playlistUrl", v."channelKey"
+       FROM video_filing f
+       JOIN video_metadata v ON v."videoUrl" = f."videoUrl"
+       WHERE f."placement" = 'channel' AND f."playlistUrl" IS NOT NULL
+         AND f."playlistUrl" NOT LIKE 'auto:%' AND v."channelKey" IS NOT NULL
+       GROUP BY f."playlistUrl", v."channelKey"
+       ORDER BY f."playlistUrl", COUNT(*) DESC, v."channelKey"
+     ) k
+     WHERE p."playlistUrl" = k."playlistUrl" AND p."channelKey" IS NULL`,
+  );
+}
 
 export class PlaylistVideoMapping extends Model<
   InferAttributes<PlaylistVideoMapping>,
@@ -802,6 +849,16 @@ export async function initializeDatabase() {
       );
     } catch (err) {
       logger.error("Failed to create indexes", {
+        error: (err as Error).message,
+      });
+    }
+
+    try {
+      await backfillPlaylistChannelKeys();
+    } catch (err) {
+      // Filing still works without it; only a promoted channel's later
+      // videos would miss it, as they did before the column existed.
+      logger.error("Failed to backfill playlist channel keys", {
         error: (err as Error).message,
       });
     }

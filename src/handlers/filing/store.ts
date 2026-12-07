@@ -137,7 +137,13 @@ export function createDbFilingStore(): FilingStore {
 
     async loadPlaylists(owners): Promise<KnownPlaylist[]> {
       const rows = await PlaylistMetadata.findAll({
-        attributes: ["playlistUrl", "monitoringType", "createdAt", "kind"],
+        attributes: [
+          "playlistUrl",
+          "monitoringType",
+          "createdAt",
+          "kind",
+          "channelKey",
+        ],
         where: { playlistUrl: { [Op.notIn]: ["None", "init"] } },
         raw: true,
       });
@@ -153,6 +159,7 @@ export function createDbFilingStore(): FilingStore {
           // already a channel is one by kind.
           channelLike: p.kind === "channel" ||
             isChannelLike(owners.get(p.playlistUrl) ?? new Map()),
+          channelKey: p.channelKey ?? null,
         };
       });
     },
@@ -324,6 +331,23 @@ export function createDbFilingStore(): FilingStore {
           await VideoFiling.update(
             { placement: "archive", playlistUrl: null },
             { where: { playlistUrl: autoUrl, locked: true }, transaction },
+          );
+          // The real playlist takes over the auto channel's key, unless it
+          // already has one, so it keeps finding that account's videos even
+          // if its URL stops naming the handle.
+          const auto = await PlaylistMetadata.findByPk(autoUrl, {
+            attributes: ["channelKey"],
+            transaction,
+          });
+          const channelKey = auto?.channelKey ??
+            autoUrl.slice(AUTO_PREFIX.length);
+          await PlaylistMetadata.update(
+            { channelKey },
+            {
+              where: { playlistUrl, channelKey: null },
+              silent: true,
+              transaction,
+            },
           );
           await PlaylistMetadata.destroy({
             where: { playlistUrl: autoUrl, origin: "auto" },

@@ -23,6 +23,7 @@ export interface AutoChannelRecord {
   sortOrder: -1;
   monitoringType: "N/A";
   saveDirectory: "";
+  channelKey: string;
 }
 
 export interface FilingItem {
@@ -202,6 +203,7 @@ function autoChannel(key: string, title: string): AutoChannelRecord {
     sortOrder: -1,
     monitoringType: "N/A",
     saveDirectory: "",
+    channelKey: key,
   };
 }
 

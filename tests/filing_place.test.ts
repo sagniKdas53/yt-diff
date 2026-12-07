@@ -560,3 +560,85 @@ Deno.test("filing place - a row already placed in a playlist under the old rule 
   assertEquals(placed.playlistUrl, "https://a.example/@acct/curated");
   assertEquals(placed.locked, false);
 });
+
+Deno.test("filing place - a monitored channel keeps its videos by channel key, whatever its URL", () => {
+  // Monitor channel renamed `auto:a.example:acct-id` to the channel's scraped
+  // URL, which names neither the handle nor the id and sits on another host.
+  // Only the key the job made it for still ties the account to it.
+  const promoted = playlist({
+    playlistUrl: "https://channels.a.example/u/12345",
+    site: "channels.a.example",
+    urlSegments: ["u", "12345"],
+    monitored: true,
+    channelKey: "a.example:acct-id",
+  });
+  const video = row({
+    channelKey: "a.example:acct-id",
+    channelHandle: "renamed-handle",
+    channelId: "acct-id",
+  });
+
+  assertEquals(
+    channelFromUploader(video, [promoted]),
+    "https://channels.a.example/u/12345",
+  );
+  // One new video is filed there, not sent to Archive...
+  assertEquals(place([video], [promoted])[0], {
+    videoUrl: video.videoUrl,
+    placement: "playlist",
+    playlistUrl: "https://channels.a.example/u/12345",
+    locked: false,
+  });
+  // ...and five don't make a second auto channel beside it.
+  const five = Array.from(
+    { length: 5 },
+    () =>
+      row({ channelKey: "a.example:acct-id", channelHandle: "renamed-handle" }),
+  );
+  for (const result of place(five, [promoted])) {
+    assertEquals(result.placement, "playlist");
+    assertEquals(result.playlistUrl, "https://channels.a.example/u/12345");
+    assertEquals(result.newChannel, undefined);
+  }
+});
+
+Deno.test("filing place - a channel key match skips the job's own auto rows and prefers a monitored one", () => {
+  const video = row({ channelKey: "a.example:acct-id" });
+  const auto = playlist({
+    playlistUrl: "auto:a.example:acct-id",
+    site: "",
+    urlSegments: [],
+    channelKey: "a.example:acct-id",
+  });
+  // An auto row is joined as a channel placement, not matched as a playlist.
+  assertEquals(channelFromUploader(video, [auto]), null);
+  assertEquals(place([video], [auto])[0].placement, "channel");
+
+  const older = playlist({
+    playlistUrl: "https://a.example/older",
+    channelKey: "a.example:acct-id",
+    createdAt: new Date("2024-01-01T00:00:00Z"),
+  });
+  const watched = playlist({
+    playlistUrl: "https://a.example/watched",
+    channelKey: "a.example:acct-id",
+    monitored: true,
+  });
+  assertEquals(
+    channelFromUploader(video, [older, watched]),
+    "https://a.example/watched",
+  );
+  // A playlist that took the key in a fold and is now curated or mixed
+  // doesn't collect the uploader's videos.
+  assertEquals(
+    channelFromUploader(video, [
+      playlist({ channelKey: "a.example:acct-id", channelLike: false }),
+    ]),
+    null,
+  );
+  // Another account's key never matches.
+  assertEquals(
+    channelFromUploader(row({ channelKey: "a.example:other" }), [watched]),
+    null,
+  );
+});

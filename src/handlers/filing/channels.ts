@@ -168,6 +168,16 @@ export function createDbChannelStore(): ChannelStore {
           const target = await PlaylistMetadata.findByPk(channelUrl, {
             transaction,
           });
+          // The rename below replaces the only place the channel key was
+          // written before the column existed, so it is carried explicitly.
+          // Without it the next sweep can't tell this channel is the one its
+          // videos belong to, and files them as a new auto channel.
+          const auto = await PlaylistMetadata.findByPk(autoUrl, {
+            attributes: ["channelKey"],
+            transaction,
+          });
+          const channelKey = auto?.channelKey ??
+            autoUrl.slice(AUTO_PREFIX.length);
 
           if (target) {
             // Children move first, and the auto row goes last. Deleting it
@@ -190,6 +200,16 @@ export function createDbChannelStore(): ChannelStore {
               { playlistUrl: channelUrl },
               { where: { playlistUrl: autoUrl }, transaction },
             );
+            // The target inherits the key, unless it has one, so the job
+            // keeps filing this account's videos into it.
+            await PlaylistMetadata.update(
+              { channelKey },
+              {
+                where: { playlistUrl: channelUrl, channelKey: null },
+                silent: true,
+                transaction,
+              },
+            );
             await PlaylistMetadata.destroy({
               where: { playlistUrl: autoUrl, origin: "auto" },
               transaction,
@@ -210,6 +230,7 @@ export function createDbChannelStore(): ChannelStore {
               playlistUrl: channelUrl,
               origin: "user",
               sortOrder: last !== null ? last.sortOrder + 1 : 0,
+              channelKey,
             },
             { where: { playlistUrl: autoUrl }, transaction },
           );

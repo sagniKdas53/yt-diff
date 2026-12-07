@@ -259,6 +259,121 @@ dbTest(
   },
 );
 
+/**
+ * A new Unlisted video from the edge channel's uploader, copied from v/4 with
+ * its facets, as if the bot had just saved it.
+ */
+async function addEdgeVideo(n: number) {
+  const url = `https://edge.example/v/new-${n}`;
+  await sequelize.query(`
+    CREATE TEMP TABLE new_video ON COMMIT DROP AS
+      SELECT * FROM video_metadata WHERE "videoUrl" = 'https://edge.example/v/4';
+    UPDATE new_video SET "videoUrl" = ${quote(url)}, "videoId" = md5(${
+    quote(url)
+  }),
+      "createdAt" = now(), "updatedAt" = now();
+    INSERT INTO video_metadata SELECT * FROM new_video;
+    INSERT INTO playlist_video_mappings (id, "videoUrl", "playlistUrl",
+      "positionInPlaylist", "createdAt", "updatedAt")
+    VALUES (gen_random_uuid(), ${quote(url)}, 'None', 0, now(), now());`);
+  return url;
+}
+
+dbTest(
+  "channels db - a monitored channel keeps its channel key, and the uploader's new videos join it",
+  async () => {
+    await sweep();
+    const auto = await edgeChannel();
+    const key = auto.slice("auto:".length);
+    assertEquals(
+      (await rows<{ channelKey: string }>(
+        `SELECT "channelKey" FROM playlist_metadata
+         WHERE "playlistUrl" = ${quote(auto)}`,
+      ))[0].channelKey,
+      key,
+      "the job records the key it made the channel for",
+    );
+
+    assertEquals((await monitor(auto)).status, 200);
+    assertEquals(
+      (await rows<{ channelKey: string }>(
+        `SELECT "channelKey" FROM playlist_metadata
+         WHERE "playlistUrl" = ${quote(EDGE_CHANNEL_URL)}`,
+      ))[0].channelKey,
+      key,
+      "the key survives the rename",
+    );
+
+    // The channel URL, /u/oneil, names neither the handle nor the id, so
+    // only the key ties the uploader to it. One new video used to go to
+    // Archive, and five made a second auto channel.
+    const one = await addEdgeVideo(1);
+    await sweep();
+    const [filed] = await rows<{ placement: string; playlistUrl: string }>(
+      `SELECT placement, "playlistUrl" FROM video_filing
+       WHERE "videoUrl" = ${quote(one)}`,
+    );
+    assertEquals(filed, {
+      placement: "playlist",
+      playlistUrl: EDGE_CHANNEL_URL,
+    });
+
+    for (let n = 2; n <= 6; n++) await addEdgeVideo(n);
+    const summary = await sweep();
+    assertEquals(summary.newChannels, 0);
+    assertEquals(
+      await count(
+        `SELECT COUNT(*) n FROM playlist_metadata WHERE "playlistUrl" = ${
+          quote(auto)
+        }`,
+      ),
+      0,
+      "no second auto channel",
+    );
+    assertEquals(
+      await count(
+        `SELECT COUNT(*) n FROM playlist_video_mappings
+         WHERE "playlistUrl" = ${quote(EDGE_CHANNEL_URL)}`,
+      ),
+      11,
+    );
+  },
+);
+
+dbTest(
+  "channels db - a channel promoted before the key existed gets it back at startup",
+  async () => {
+    const { backfillPlaylistChannelKeys } = await import(
+      "../src/db/models.ts"
+    );
+    await sweep();
+    const auto = await edgeChannel();
+    assertEquals((await monitor(auto)).status, 200);
+    // As every row was before the column: no key on the job's channels, and
+    // none on the one already promoted.
+    await sequelize.query(`UPDATE playlist_metadata SET "channelKey" = NULL`);
+
+    await backfillPlaylistChannelKeys();
+    await backfillPlaylistChannelKeys(); // idempotent
+
+    const keyed = await rows<{ playlistUrl: string; channelKey: string }>(
+      `SELECT "playlistUrl", "channelKey" FROM playlist_metadata
+       WHERE "channelKey" IS NOT NULL ORDER BY "playlistUrl"`,
+    );
+    const autos = await rows<{ playlistUrl: string }>(
+      `SELECT "playlistUrl" FROM playlist_metadata WHERE origin = 'auto'`,
+    );
+    assertEquals(keyed.length, autos.length + 1, "only the job's channels");
+    for (const row of keyed) {
+      if (row.playlistUrl === EDGE_CHANNEL_URL) {
+        assertEquals(row.channelKey, auto.slice("auto:".length));
+      } else {
+        assertEquals(`auto:${row.channelKey}`, row.playlistUrl);
+      }
+    }
+  },
+);
+
 dbTest("channels db - Monitor needs a stored channel URL", async () => {
   await sweep();
   const auto = await edgeChannel();
