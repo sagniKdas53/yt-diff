@@ -35,12 +35,14 @@ think, and it can pull again in the middle of this guide.
 ```bash
 docker inspect yt-diff --format '{{.Config.Image}} {{.Image}} {{.Created}}'
 docker image inspect "$(docker inspect yt-diff --format '{{.Image}}')" \
-  --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.version"}}'
+  --format '{{.Created}} {{index .RepoDigests 0}}'
 docker ps --format '{{.Names}}' | grep -i watchtower
 ```
 
-The revision is the yt-diff commit the image was built from. Note it down: it
-is your rollback point.
+The image carries no OCI `revision` label, so note its build time and digest
+instead. Match the build time against the **Build and Push Docker Image** runs on
+`master` to find the commit. The image itself is your rollback point, and step 2
+tags it so it survives.
 
 ## 1. Check that the image you'll pull is built
 
@@ -64,8 +66,11 @@ mkdir -p ~/yt-diff-migration
 docker exec yt-db pg_dump -U ytdiff -d vidlist \
   | gzip > ~/yt-diff-migration/vidlist-pre-migration.sql.gz
 ls -lh ~/yt-diff-migration/
-zcat ~/yt-diff-migration/vidlist-pre-migration.sql.gz | tail -n 3   # ends with "PostgreSQL database dump complete"
+zcat ~/yt-diff-migration/vidlist-pre-migration.sql.gz | tail -n 6   # shows "PostgreSQL database dump complete"
 ```
+
+On Postgres 16.10 and later the dump's last line is `\unrestrict <key>`, so
+"dump complete" sits a few lines above the end. That is normal.
 
 `pgbackups` also keeps daily dumps under `DB_BACKUP_LOCATION`, but take this one
 so the backup is from right before the upgrade.
@@ -118,6 +123,12 @@ docker compose pull yt-diff
 docker compose up -d --no-deps yt-diff
 ```
 
+If the pull fails with `denied`, Docker is sending an old GitHub Container
+Registry login from `~/.docker/config.json`. The image is public, so
+`docker logout ghcr.io` and pull again. A warning that the service "must be
+built from source" also shows up here, because the compose file has a `build:`
+section. It is harmless.
+
 `--no-deps` matters: without it, compose may also recreate `valkey` if its
 definition changed, and the saved download queue lives only in Valkey's memory.
 `yt-db` keeps its data in `DB_LOCATION` either way.
@@ -136,10 +147,11 @@ docker exec yt-db psql -U ytdiff -d vidlist -c '\d video_filing' -c \
   "select count(*) filter (where site is null) as without_facets, count(*) from video_metadata;"
 ```
 
-You should see "tables exist or are created successfully", no "Failed to
-backfill playlist channel keys", and a `video_filing` table. On the second and
-later restarts you should also see "Restored the saved download queue as
-paused" when something was queued.
+You should see "tables exist or are created successfully", "Restored the saved
+download queue as paused" (with `restored=0` when nothing was queued), and a
+`video_filing` table. The `channelKey` backfill logs nothing when it works, so
+`channel key` only matches if you see "Failed to backfill playlist channel
+keys", which you shouldn't.
 
 In the browser, hard-reload the page (the frontend is new), then check:
 
@@ -174,6 +186,12 @@ docker exec -w /app yt-diff deno task facets:backfill
 It only touches rows whose `site` is null, makes no network calls and is safe to
 run again. Re-run the count query from step 5: `without_facets` should now be 0
 or close to it.
+
+The backfill's `withoutDuration` count stays high on an older library, because
+metadata stored before #140 often has no duration. Those videos can't go to
+Clips, so step 8 puts them in Archive. That is expected. In the laptop rehearsal,
+only 88 of 1,879 rows got a duration, and the dry run sent 73 to Clips and 40
+to Archive.
 
 ## 8. File Unlisted videos, by hand first
 
