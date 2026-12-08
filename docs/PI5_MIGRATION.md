@@ -248,8 +248,18 @@ docker compose start pgbackups pgadmin
 Leave Watchtower stopped while the image is pinned, then `git checkout
 docker-compose.yml` once you're ready to try again.
 
-**After step 8:** if only the filing result is wrong, use `filing:undo --apply`
-and set `FILING_ENABLED=false`. That needs no image change and loses nothing.
+**After step 8:** if only the filing result is wrong, set `FILING_ENABLED=false`
+in `envs/pi5.env` and undo the filing. That needs no image change and loses
+nothing. Recreating the container in step 9 removed the copied scripts, so copy
+them in again first:
+
+```bash
+make pi5
+docker compose up -d --no-deps yt-diff
+docker cp scripts yt-diff:/app/scripts
+docker exec -w /app yt-diff deno task filing:undo           # dry run
+docker exec -w /app yt-diff deno task filing:undo --apply
+```
 
 Downloads queued after the upgrade are not in the dump. They are only in Valkey,
 and an older image ignores them.
