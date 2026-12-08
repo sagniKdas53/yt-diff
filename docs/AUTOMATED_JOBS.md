@@ -311,7 +311,7 @@ mapping is removed, and the job never reads or writes `retention` or
    facets is skipped and counted).
 2. Places it, first rule that fits: a playlist it is already in or whose URL
    names its uploader; Clips (known length under 2 minutes); a channel with at
-   least 3 videos left; otherwise Archive.
+   least 5 videos left; otherwise Archive.
 3. Records the placement in `video_filing`. A playlist or channel placement also
    adds a mapping at a negative position, so scans and a monitored playlist's
    tail never see it. A channel the job creates is a normal playlist row
