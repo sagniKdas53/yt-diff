@@ -332,6 +332,40 @@ Deno.test("launcher - leased runs get --cookies <copy>, scrubbed stderr, and rel
   await assertNotFound(args[1]);
 });
 
+Deno.test("launcher - a lease expiry does not read as a deliberate kill", async () => {
+  let now = NOW_MS;
+  const { manager } = await setup(X_SOURCE, { ttlMs: 1_000, now: () => now });
+  let rawKilled = false;
+  const proc = fakeProcess((signal) => {
+    rawKilled = true;
+    if (signal === "SIGTERM") proc.exit();
+  });
+  const stub = {
+    ...proc,
+    get killed() {
+      return rawKilled;
+    },
+    stdout: ReadableStream.from([] as Uint8Array[]),
+    stderr: ReadableStream.from([] as Uint8Array[]),
+  };
+  const launch = createYtDlpLauncher({
+    buildSiteArgs: () => [],
+    spawnPythonProcess: (() => stub) as any,
+    cookieLeases: manager,
+  });
+  const { process } = launch({
+    url: "https://x.com/a",
+    flags: [],
+    reason: "t",
+  });
+  now += 2_000;
+  await manager.sweep();
+  assert(rawKilled);
+  assertFalse(process.killed);
+  process.kill();
+  assert(process.killed);
+});
+
 Deno.test("launcher - refuses to dump traffic while holding cookies", async () => {
   const { manager } = await setup(X_SOURCE);
   const launch = createYtDlpLauncher({

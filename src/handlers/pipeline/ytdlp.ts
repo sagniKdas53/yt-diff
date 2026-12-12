@@ -230,12 +230,17 @@ function withScrubbedStderr(
   leases: Pick<CookieLeaseManager, "scrub">,
 ): ManagedProcess {
   const stderr = scrubStream(process.stderr, (text) => leases.scrub(text));
+  // `killed` reports only kills made through this handle. A lease that
+  // expires kills the process directly, and that must read as a failure,
+  // not as a deliberate stop: the listing treats a killed process as
+  // finished and would mark a truncated playlist complete.
+  let killedHere = false;
   return {
     get pid() {
       return process.pid;
     },
     get killed() {
-      return process.killed;
+      return killedHere;
     },
     get stdout() {
       return process.stdout;
@@ -244,7 +249,10 @@ function withScrubbedStderr(
     get status() {
       return process.status;
     },
-    kill: (signal?: Deno.Signal) => process.kill(signal),
+    kill: (signal?: Deno.Signal) => {
+      killedHere = true;
+      return process.kill(signal);
+    },
   };
 }
 
