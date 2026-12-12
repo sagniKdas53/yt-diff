@@ -120,13 +120,18 @@ and only asks for a lease after yt-dlp says it needs a login.**
    from the original values. So on release the provider merges the lease
    back into the source, with rules that make the RCA failure impossible:
    - only cookies for the site's own domains;
-   - add or update a cookie only if its expiry is later than the source's
-     copy and not in the past;
+   - the lease remembers the values it was issued with. On release, a
+     cookie is written to the source only if this job **changed** it (value
+     or expiry differs from what it was issued) and it is not already
+     expired. That covers a rotation that keeps the same expiry and session
+     cookies with no expiry at all. Cookies the job did not touch are left
+     alone, so a long job's stale copy cannot overwrite a newer value another
+     job already merged;
    - **never delete.** A cookie missing from the lease (logged out, cleared by
      a `Set-Cookie` with a past expiry) leaves the source untouched. A
      logged-out run therefore cannot wipe `auth_token`;
-   - jobs that overlap merge one at a time (a mutex per source file); the
-     later expiry wins per cookie.
+   - jobs that overlap merge one at a time (a mutex per source file); if two
+     jobs changed the same cookie, the later release wins.
 
    The source file then lives in a directory only the provider writes
    (`/var/lib/ytdiff-creds/x_cookies.txt`, `0600`, a small named volume),
@@ -200,8 +205,9 @@ and only asks for a lease after yt-dlp says it needs a login.**
    - Drop the `logger.debug("Using cookies file …")` lines.
 6. **Tests.** Unit: lease lifecycle (issue, release, TTL expiry with a fake
    yt-dlp that is still running and writes on close: no file left, source
-   unchanged; startup sweep), merge-back (refresh kept, deletion ignored,
-   past expiry ignored),
+   unchanged; startup sweep), merge-back (rotated value with the same expiry
+   kept, session cookie rotation kept, untouched cookie not overwritten,
+   deletion ignored, past expiry ignored),
    the auth-failure classifier against captured yt-dlp messages, the scrubber,
    and the flag refusal. E2E (yt-diff-tests): teach mock-tube to answer one
    URL with the age-gate error unless a cookie is sent, and assert the retry
