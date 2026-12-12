@@ -100,7 +100,9 @@ Both are P2 races in the download queue:
 
 ### Owner, on the Pi
 
-Nothing is deployed. The steps per plan are in "After each step merges" below.
+Nothing is deployed. The full upgrade, with backups, order and rollback, is in
+[`docs/PI5_MIGRATION.md`](../../PI5_MIGRATION.md). The steps per plan are in
+"After each step merges" below.
 After the deploy, any downloads that were queued or running come back
 **paused** in the drawer.
 
