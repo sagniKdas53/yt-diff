@@ -1,7 +1,12 @@
 # Plan: credential leases (safer cookie and login handling)
 
-Status: **proposed, not built.** Needs the owner's sign-off on the open
-decisions at the end before any code lands.
+Status: **proposed, not built.** Owner answered decisions 1-3 on 2026-12-12
+(see the end). Decision 4 (step 2) and 5 (lease isolation) are still open.
+
+**Order agreed:** build step 1 with **X as the template** (lease plumbing,
+read-only source, throwaway copies, scrubbing). YouTube plugs into the same
+plumbing later, once a secondary age-verified Google account exists; no
+YouTube cookies are configured until then.
 
 ## Why
 
@@ -107,10 +112,13 @@ change yt-diff's code paths again.
    **This alone fixes the X cookie wipe from the RCA**, so X moves to the same
    path: its source becomes a read-only secret, and compose drops the
    read-write bind mount.
-3. **Retry on auth failure, not up front (YouTube).** A YouTube download or
-   listing runs without cookies first. If it fails with the auth marker from
-   fact 6, the job takes a lease and retries once. X keeps leasing up front
-   (it needs login for nearly everything); Iwara is unchanged.
+3. **Retry on auth failure, not up front (YouTube, deferred).** A YouTube
+   download or listing runs without cookies first. If it fails with the age
+   gate, private or members-only marker (fact 6), the job takes a lease and
+   retries once. **The "not a bot" check never takes a lease** (owner,
+   2026-12-12: account cookies over a flagged VPN IP is how accounts get
+   banned). X keeps leasing up front (it needs login for nearly everything);
+   Iwara is unchanged. This item waits for the secondary Google account.
 4. **Scope and cleanup.**
    - Download: one lease per download job, released when the job settles
      (done, failed, cancelled, paused). Parallel jobs get separate files, so
@@ -154,14 +162,22 @@ change yt-diff's code paths again.
    cookies, writes the Netscape file into the shared `tmpfs` lease directory
    and returns its path. It runs the release and TTL sweep itself, so a
    crashed yt-diff cannot leave a lease behind past its TTL.
-3. **The profile.** A one-off login container on the Pi
-   (`docker compose --profile yt-login up yt-login`, an image with Firefox
-   behind noVNC, reachable on the LAN/Tailscale only). The owner opens it,
-   creates a "YouTube" Firefox container, signs in to the secondary account,
-   closes it. The login container stops; the profile volume stays. Signing in
-   from the Pi, through the same egress the downloads use, avoids a
-   login-IP/use-IP mismatch. Closing Firefox checkpoints the WAL, so fact 2's
-   caveat does not bite.
+3. **The profile (owner's choice: prepared on the laptop, copied to the
+   Pi).** On the laptop, create a **new, dedicated** Firefox profile
+   (`firefox -P`), add a "YouTube" Firefox container, sign in to the
+   secondary account there, and quit Firefox (quitting checkpoints the WAL,
+   so fact 2's caveat does not bite). Copy only `cookies.sqlite` and
+   `containers.json` from that profile to the Pi's profile volume (a small
+   `scripts/push-yt-profile.sh` does the copy over SSH, run by the owner).
+   Rules that keep this working:
+   - Never browse with that profile afterwards. If the laptop rotates the
+     session, the Pi's copy dies (fact 5).
+   - Never copy the everyday profile: it carries every site's cookies (fact 3).
+   - Signing in from the laptop's IP and using the cookies from the Pi's VPN
+     egress is an IP mismatch Google may challenge. If that bites, the
+     fallback is a temporary login browser on the Pi (`docker compose
+     --profile yt-login up yt-login`, Firefox behind noVNC, LAN only), which
+     the owner prefers to avoid.
 4. **When the session ends** (Google signs it out), leases start failing with
    the auth marker *after* a lease. The broker marks the source stale, yt-diff
    stops asking for a cool-down period, and the bot sends one message:
@@ -180,8 +196,15 @@ change yt-diff's code paths again.
 - Does not protect: root on the Pi, or a compromised broker. The profile is
   plaintext on the Pi's disk. Full-disk encryption on the Pi, or sops/age for
   backups of the profile volume, are the layers for that, and out of scope.
-- While a lease is open, the yt-dlp process can read it. That is the point of
-  short, scoped leases.
+- While a lease is open, the yt-dlp process holding it can read it. That is
+  the point of short, scoped leases.
+- **Not yet: other jobs running at the same time.** Every yt-dlp process
+  runs as the same container user (`spawnPythonProcess`, `index.ts:207`), so
+  while a lease is open, an unrelated job's yt-dlp could read
+  `/run/ytdiff-leases/`. Mode `0600` and random names do not stop a same-UID
+  process. Closing this is decision 5. Until then the guarantee is "no
+  credential on disk when no lease is open", not "only the leasing job can
+  read it". (Raised by Codex on PR #164.)
 
 ## Rollout
 
@@ -192,14 +215,16 @@ nothing runs against the Pi. The owner deploys.
    `tmpfs`, X moved to a read-only secret + lease, scrubber, flag refusal,
    tests. Compose: replace the read-write cookie bind mount with an `x_cookies`
    secret and a `tmpfs` at `/run/ytdiff-leases`.
-2. `feat/youtube-auth-retry`: auth-failure classifier and retry-with-lease for
-   YouTube downloads and listings, with `YOUTUBE_COOKIES_FILE` served through
-   `FileProvider` as a stopgap. Mock-tube age-gate fixture.
-3. `feat/cred-broker`: the broker container, `BrokerProvider`, the `yt-login`
-   compose profile, stale-source notification. `FileProvider` stays for X and
+2. `feat/youtube-auth-retry` (**deferred** until the secondary Google
+   account exists): auth-failure classifier and retry-with-lease for YouTube
+   downloads and listings (no lease on the bot check), with
+   `YOUTUBE_COOKIES_FILE` served through `FileProvider`. Mock-tube age-gate
+   fixture.
+3. `feat/cred-broker` (if decision 4 says yes): the broker container,
+   `BrokerProvider`, `scripts/push-yt-profile.sh`, stale-source notification. `FileProvider` stays for X and
    for setups without a broker.
 4. Docs: update `docs/YOUTUBE_AUTH_AND_SCRAPING.md` and the env files; a short
-   runbook for the yt-login step.
+   runbook for preparing and copying the profile.
 
 Deploy note for the owner: step 1 changes compose (secret instead of bind
 mount). The X cookie file has to be re-exported once anyway after the RCA;
@@ -207,14 +232,27 @@ put the fresh export in `secrets/x_cookies.txt`.
 
 ## Decisions for the owner
 
-1. **Which Google account** goes in the profile: the main one, or a secondary
-   age-verified one (recommended, see fact 7).
-2. **Bot-check failures**: retry with a lease when YouTube says "not a bot",
-   or only for age gate / private / members-only? Recommended: age gate,
-   private and members-only only, with bot check behind a setting, off by
-   default, because account cookies plus a flagged VPN IP is the pattern that
-   gets accounts flagged.
-3. **Login browser on the Pi** (recommended) or a profile prepared on the
-   laptop and copied over once.
-4. **Step 2 at all**, or stop after step 1 with a read-only YouTube secret
-   and manual re-export.
+Answered 2026-12-12:
+
+1. **Google account:** there is no secondary account yet. Build step 1 with X
+   as the template; YouTube comes later with a secondary age-verified
+   account. The main account is not used.
+2. **Bot-check failures:** never take a lease. Only age gate, private and
+   members-only do.
+3. **Profile:** prepared on the laptop in a dedicated profile and copied to
+   the Pi (step 2, item 3). Login browser on the Pi is the fallback only.
+
+Open:
+
+4. **Step 2 at all**, or stop after step 1 (read-only source file plus
+   throwaway copies, with manual re-export when the session dies).
+5. **Lease isolation between concurrent jobs.** Recommended: yt-dlp stops
+   running as the app's own user. Every run uses an unprivileged user
+   (`ytdiff-dl`), and only runs that hold a lease use a second one
+   (`ytdiff-cred`). The lease directory is owned by the app user with group
+   `ytdiff-cred` (dir `0750`, files `0640`), so a `ytdiff-dl` run cannot list
+   or read it. Switching user per spawn needs `CAP_SETUID`/`CAP_SETGID` for
+   the Deno process (or a tiny root-owned launcher), and the download folder
+   must stay writable by both users through a shared group. More container
+   plumbing than anything else in step 1. Cheaper alternative: accept the
+   gap and keep it documented.
