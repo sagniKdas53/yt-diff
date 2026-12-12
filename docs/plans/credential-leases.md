@@ -101,8 +101,9 @@ change yt-diff's code paths again.
 
 1. **`CredentialProvider` interface** in `src/credentials/`:
    `lease({ site, scope: "download" | "listing", ref }) → { cookiesPath, release() }`.
-   The first provider, `FileProvider`, reads a **read-only** source
-   (a Docker secret at `/run/secrets/<site>_cookies`) and writes a copy to
+   The first provider, `FileProvider`, reads a source file that yt-dlp
+   never sees (`/var/lib/ytdiff-creds/<site>_cookies.txt`, seeded once from
+   the `<site>_cookies` Docker secret) and writes a copy to
    `/run/ytdiff-leases/<leaseId>.txt` (mode `0600`) on a `tmpfs` mount.
 2. **yt-dlp only ever sees the lease file.** `buildSiteArgs` stops reading
    `*_COOKIES_FILE` directly; the launcher asks for a lease and passes
@@ -110,15 +111,62 @@ change yt-diff's code paths again.
    copy, which is exactly what a session wants (cookies refreshed mid-listing
    carry over between chunks) and can no longer destroy the source.
    **This alone fixes the X cookie wipe from the RCA**, so X moves to the same
-   path: its source becomes a read-only secret, and compose drops the
-   read-write bind mount.
+   path, and compose drops the read-write bind mount into yt-diff.
+
+   **Merge-back on release, so refreshes are not lost.** yt-dlp writes the jar
+   back because sites set and refresh cookies on responses (X's `ct0`,
+   YouTube's `VISITOR_INFO1_LIVE`/`__Secure-YEC`, Cloudflare clearance). It is
+   generic behaviour of `--cookies`, not something the site needs. A
+   throwaway copy alone would drop those refreshes, and every run would start
+   from the original values. So on release the provider merges the lease
+   back into the source, with rules that make the RCA failure impossible:
+   - only cookies for the site's own domains;
+   - add or update a cookie only if its expiry is later than the source's
+     copy and not in the past;
+   - **never delete.** A cookie missing from the lease (logged out, cleared by
+     a `Set-Cookie` with a past expiry) leaves the source untouched. A
+     logged-out run therefore cannot wipe `auth_token`;
+   - jobs that overlap merge one at a time (a mutex per source file); the
+     later expiry wins per cookie.
+
+   The source file then lives in a directory only the provider writes
+   (`/var/lib/ytdiff-creds/x_cookies.txt`, `0600`, a small named volume),
+   seeded once from `secrets/x_cookies.txt`. It is not passed to yt-dlp.
+   Sessions that die server-side still die (the merge cannot revive them),
+   but the failure shows as "login required" instead of a silently emptied
+   file, and the bot can say so.
 3. **Retry on auth failure, not up front (YouTube, deferred).** A YouTube
    download or listing runs without cookies first. If it fails with the age
    gate, private or members-only marker (fact 6), the job takes a lease and
    retries once. **The "not a bot" check never takes a lease** (owner,
    2026-12-12: account cookies over a flagged VPN IP is how accounts get
-   banned). X keeps leasing up front (it needs login for nearly everything);
-   Iwara is unchanged. This item waits for the secondary Google account.
+   banned). X keeps leasing up front (it needs login for nearly everything).
+   This item waits for the secondary Google account.
+
+   How "fails first, then retries" plays out:
+   - **Download:** the job's first yt-dlp run exits non-zero and its stderr
+     tail carries the marker. Before the job is marked failed, it takes a
+     lease and runs once more. The user sees one job that took a little
+     longer, not a failure. Same job id, same queue slot; the retry counts
+     against the job's existing timeout.
+   - **Listing:** listings run with `--flat-playlist`, which does not open
+     each video, so an age-gated *video* inside a channel does not fail a
+     listing. What fails is a playlist that is itself private (Watch Later,
+     Liked, members-only). That listing exits with the marker before any
+     item arrives; it takes a lease and re-runs from the start, and the lease
+     stays for all of its chunks.
+   - Markers match on yt-dlp's own hint `Use --cookies-from-browser or
+     --cookies for the authentication` plus the YouTube reason text, never on
+     the bot-check text.
+
+   **Iwara in step 1: unchanged.** Username and password still come from the
+   `iwara_config` secret and go to yt-dlp as `--username/--password`, which
+   the log redaction already masks. Two notes, not changed in step 1 because
+   it is a burner: the password is visible in `/proc/<pid>/cmdline` to anything
+   in the container while a run is going (a `--netrc-location` file lease would
+   fix that, since the extractor has `_NETRC_MACHINE = 'iwara'`), and the
+   extractor caches its login token in yt-dlp's cache dir
+   (`~/.cache/yt-dlp`), which outlives the run.
 4. **Scope and cleanup.**
    - Download: one lease per download job, released when the job settles
      (done, failed, cancelled, paused). Parallel jobs get separate files, so
@@ -152,10 +200,13 @@ change yt-diff's code paths again.
 
 ### Step 2: broker sidecar with a dedicated Firefox profile
 
-1. **`yt-cred-broker` container** (small Python image reusing yt-dlp's
-   `extract_cookies_from_browser`). It alone mounts the profile volume,
-   read-only. It listens on a Unix socket in a shared volume; no TCP port, no
-   network at all (`network_mode: none`).
+1. **`yt-cred-broker` container.** Our own code, not a third-party product:
+   a new image (`python:3-slim` plus the `yt_dlp` package, about 200 lines in
+   `broker/` in this repo, built by the same CI). It imports yt-dlp's
+   `extract_cookies_from_browser` and nothing else. It alone mounts the
+   profile, read-only. It listens on a Unix socket in a shared volume; no TCP
+   port, no network at all (`network_mode: none`). It holds the merge-back
+   logic from step 1 for its own sources.
 2. **Lease request**: yt-diff's `BrokerProvider` sends
    `{site, scope, ref, ttl}`. The broker reads the profile with
    `firefox:/profile::YouTube`, keeps only `.youtube.com`/`.google.com`
@@ -178,6 +229,22 @@ change yt-diff's code paths again.
      fallback is a temporary login browser on the Pi (`docker compose
      --profile yt-login up yt-login`, Firefox behind noVNC, LAN only), which
      the owner prefers to avoid.
+   **On the IdeaPad** (Firefox installed on the same machine, compose on
+   the same machine) there is nothing to copy: the broker mounts the
+   dedicated profile directory straight from the host, read-only, e.g.
+   `~/.mozilla/firefox/<id>.yt-diff:/profile:ro` (snap Firefox keeps it under
+   `~/snap/firefox/common/.mozilla/firefox/`, Flatpak under
+   `~/.var/app/org.mozilla.firefox/.mozilla/firefox/`). The broker runs as the
+   host user's UID (1000) because profile directories are `0700`. On each
+   lease it copies `cookies.sqlite` **and** `cookies.sqlite-wal` to its tmpfs
+   and reads them with sqlite, so cookies Firefox wrote seconds ago are seen
+   even while Firefox is open (this is the fix for fact 2's caveat; plain
+   `--cookies-from-browser` copies only the main file). Here the dedicated
+   profile may be used as a live browser: Firefox keeps rotating the
+   session and every lease reads the current values, which is the "never
+   rotate by hand" setup. Firefox talks to Google; the broker only reads the
+   files Firefox leaves on disk. Firefox needs no extension and no change.
+
 4. **When the session ends** (Google signs it out), leases start failing with
    the auth marker *after* a lease. The broker marks the source stale, yt-diff
    stops asking for a cool-down period, and the bot sends one message:
@@ -250,7 +317,8 @@ Open:
    running as the app's own user. Every run uses an unprivileged user
    (`ytdiff-dl`), and only runs that hold a lease use a second one
    (`ytdiff-cred`). The lease directory is owned by the app user with group
-   `ytdiff-cred` (dir `0750`, files `0640`), so a `ytdiff-dl` run cannot list
+   `ytdiff-cred` (dir `0750`, files `0660`: group-writable, because
+   yt-dlp's jar save opens the file in place, `yt_dlp/cookies.py:1303`), so a `ytdiff-dl` run cannot list
    or read it. Switching user per spawn needs `CAP_SETUID`/`CAP_SETGID` for
    the Deno process (or a tiny root-owned launcher), and the download folder
    must stay writable by both users through a shared group. More container
