@@ -109,6 +109,44 @@ passed to YouTube, and vice versa. If you only want cookies for x.com and
 YouTube API for playlists, just set `X_COOKIES_FILE` — YouTube won't receive any
 cookies.
 
+### Cookie leases: yt-dlp never gets the file itself
+
+These files are the *source* of each site's cookies, not what yt-dlp reads.
+Every yt-dlp run for x.com or YouTube gets a throwaway copy holding only that
+site's cookies, in `COOKIE_LEASE_DIR` (default `/run/ytdiff-leases`, a tmpfs
+in compose). When the run exits, what it changed is merged back into the
+source and the copy is wiped (`src/credentials/cookie-leases.ts`):
+
+- a cookie is written back only if the run changed it and it has not expired;
+- nothing is ever deleted from the source, so a run against a logged-out
+  session (which makes yt-dlp save a jar without `auth_token`/`ct0`) can no
+  longer wipe the login;
+- a run that holds a copy longer than `COOKIE_LEASE_TTL_MINUTES` (default 360)
+  is stopped (SIGTERM, then SIGKILL) before its copy is wiped, without a merge;
+- yt-dlp's stderr is scrubbed of the leased values and of well-known session
+  cookies before anything logs it, stores it or sends it to the bot;
+- a run that holds cookies refuses `--print-traffic`, `--dump-pages` and
+  `--write-pages`.
+
+The source must therefore be writable by yt-diff. In compose it lives in the
+`ytdiff-creds` volume, seeded from a read-only secret:
+
+| Env Var                     | Meaning                                                              |
+| --------------------------- | -------------------------------------------------------------------- |
+| `X_COOKIES_SEED_FILE`       | Read-only seed for `X_COOKIES_FILE`; copied over it whenever it changes |
+| `YOUTUBE_COOKIES_SEED_FILE` | Same for `YOUTUBE_COOKIES_FILE`                                      |
+| `COOKIE_LEASE_DIR`          | Where per-run copies go (default `/run/ytdiff-leases`)              |
+| `COOKIE_LEASE_TTL_MINUTES`  | Longest a single run may hold cookies (default 360)                 |
+
+To replace a dead session, re-export the cookies into the seed file and
+restart yt-diff.
+
+> `--dump-json` and `--write-info-json` output can contain a per-format
+> `cookies` field: yt-dlp lists the cookies it would send to *that format's
+> URL*. X media is on `video.twimg.com` and YouTube media on
+> `googlevideo.com`, which do not receive x.com or youtube.com cookies, so the
+> login cookies do not end up there.
+
 ### Cookie file format
 
 ```
@@ -184,11 +222,11 @@ environment:
   - YOUTUBE_CLIENT_ID=<id>
   - YOUTUBE_CLIENT_SECRET=<secret>
   - YOUTUBE_REFRESH_TOKEN=<token>
-  # Per-site cookies (isolated, no cross-contamination)
-  - X_COOKIES_FILE=/run/secrets/x_cookies
-  - YOUTUBE_COOKIES_FILE=/run/secrets/yt_cookies
-  # OR use a single global file for all sites:
-  # - COOKIES_FILE=/run/secrets/all_cookies
+  # Per-site cookie sources (writable, in a volume), seeded from secrets
+  - X_COOKIES_FILE=/var/lib/ytdiff-creds/x_cookies.txt
+  - X_COOKIES_SEED_FILE=/run/secrets/x_cookies
+  - YOUTUBE_COOKIES_FILE=/var/lib/ytdiff-creds/yt_cookies.txt
+  - YOUTUBE_COOKIES_SEED_FILE=/run/secrets/yt_cookies
 ```
 
 ---

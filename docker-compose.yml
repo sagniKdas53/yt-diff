@@ -21,6 +21,12 @@ secrets:
     file: secrets/proxy_string.txt
   iwara_config:
     file: secrets/iwara.json
+  # X cookies, read-only. Only a seed: yt-diff copies it into the ytdiff-creds
+  # volume and hands yt-dlp throwaway copies from there, so a logged-out run
+  # can no longer overwrite it. Re-export into this file and restart yt-diff
+  # to replace a dead session. See docs/plans/credential-leases.md.
+  x_cookies:
+    file: ${HOST_COOKIES_FILE}
   # youtube_client_id:
   #   file: secrets/youtube_client_id.txt
   # youtube_client_secret:
@@ -43,6 +49,9 @@ secrets:
 
 volumes:
   pgadmin-data:
+  # The cookie source yt-diff keeps up to date (refreshed cookies merged back
+  # after each yt-dlp run). Seeded from the x_cookies secret.
+  ytdiff-creds:
 
 services:
   yt-db:
@@ -95,10 +104,10 @@ services:
         source: ${HOST_SAVE_PATH}
         target: ${CONTAINER_SAVE_PATH}
         read_only: false
-      - type: bind
-        source: ${HOST_COOKIES_FILE}
-        target: ${CONTAINER_COOKIES_FILE}
-        read_only: false # yt-dlp needs to write to this file, otherwise it fails
+      - ytdiff-creds:/var/lib/ytdiff-creds
+    # Per-run cookie copies live here and nowhere else; memory only.
+    tmpfs:
+      - /run/ytdiff-leases:uid=1000,gid=1000,mode=0700,size=4m
     depends_on:
       yt-db:
         condition: service_healthy
@@ -113,6 +122,7 @@ services:
       - secret_key
       - proxy_string
       - iwara_config
+      - x_cookies
       # - youtube_client_id
       # - youtube_client_secret
       # - youtube_refresh_token
@@ -143,7 +153,8 @@ services:
       - SAVE_THUMBNAIL=${SAVE_THUMBNAIL}
       - RESTRICT_FILENAMES=${RESTRICT_FILENAMES}
       - MAX_FILENAME_LENGTH=${MAX_FILENAME_LENGTH}
-      - X_COOKIES_FILE=${CONTAINER_COOKIES_FILE}
+      - X_COOKIES_FILE=/var/lib/ytdiff-creds/x_cookies.txt
+      - X_COOKIES_SEED_FILE=/run/secrets/x_cookies
       - RATE_LIMIT_AUTH_BURST=${RATE_LIMIT_AUTH_BURST}
       - RATE_LIMIT_AUTH_REFILL=${RATE_LIMIT_AUTH_REFILL}
       - RATE_LIMIT_AUTH_PERIOD_SEC=${RATE_LIMIT_AUTH_PERIOD_SEC}
