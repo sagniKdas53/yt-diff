@@ -81,6 +81,11 @@ RUN addgroup -g 1000 ytdiff && \
     chown -R ytdiff:ytdiff /home/ytdiff && \
     # Ensure the app directory exists and set ownership
     mkdir -p /app && chown -R ytdiff:ytdiff /app && \
+    # Cookie source (a named volume picks this ownership up) and the per-run
+    # cookie copies (a tmpfs in compose). Owner-only.
+    mkdir -p /var/lib/ytdiff-creds /run/ytdiff-leases && \
+    chown ytdiff:ytdiff /var/lib/ytdiff-creds /run/ytdiff-leases && \
+    chmod 700 /var/lib/ytdiff-creds /run/ytdiff-leases && \
     # Warm the Deno dependency cache using the checked-in lockfile.
     deno cache --lock=deno.lock index.ts
 
