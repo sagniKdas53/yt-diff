@@ -171,7 +171,10 @@ and only asks for a lease after yt-dlp says it needs a login.**
    fix that, since the extractor has `_NETRC_MACHINE = 'iwara'`), and the
    extractor caches its login token in yt-dlp's cache dir
    (`~/.cache/yt-dlp`), which outlives the run.
-4. **Scope and cleanup.**
+4. **Scope and cleanup.** *As built (PR #165): one lease per yt-dlp run, not
+   per job. Merge-back between runs already carries refreshed cookies across a
+   listing's chunks, and a copy then only exists while a process runs. The
+   TTL is per run (default 6 h) so it never cuts a slow but healthy download.*
    - Download: one lease per download job, released when the job settles
      (done, failed, cancelled, paused). Parallel jobs get separate files, so
      there is no shared write-back race.
