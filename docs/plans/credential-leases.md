@@ -1,10 +1,11 @@
 # Plan: credential leases (safer cookie and login handling)
 
-Status: **proposed, not built.** Owner answered decisions 1-3 on 2026-12-12
-(see the end). Decision 4 (step 2) and 5 (lease isolation) are still open.
+Status: **agreed scope, not built.** All owner decisions answered on
+2026-12-12 (see the end). Only step 1 will be built; the broker sidecar
+(old step 2) was dropped as overkill.
 
 **Order agreed:** build step 1 with **X as the template** (lease plumbing,
-read-only source, throwaway copies, scrubbing). YouTube plugs into the same
+a source file yt-dlp never sees, throwaway copies, merge-back, scrubbing). YouTube plugs into the same
 plumbing later, once a secondary age-verified Google account exists; no
 YouTube cookies are configured until then.
 
@@ -82,22 +83,20 @@ Checked against yt-dlp 2026.12.06 source (`yt_dlp/cookies.py`,
 | **A. Status quo, add `YOUTUBE_COOKIES_FILE`** | Works | Manual re-export every few weeks, plus breakage whenever the browser rotates | Plain file, read-write, always mounted | Overwrites the source every run (the X bug) | Rejected: the thing to get away from. |
 | **B. Docker/Compose secret** (read-only `/run/secrets/...`) | Works | Manual re-export | Plain file on host, read-only in container. Compose (non-Swarm) secrets are bind mounts, not encrypted. | `--cookies` on a read-only file fails at save, so a copy is needed anyway | Good as a *storage* format for X/Iwara; not enough for YouTube alone. |
 | **C. `--cookies-from-browser` with the laptop's Firefox profile** | No browser on the Pi; copying the laptop profile over means two copies that rotate against each other | None while the browser is live | Whole profile, every site, plaintext | None (good) | Rejected for production: exposes every site's session and does not fit the Pi. Fine for ad hoc laptop runs. |
-| **D. `--cookies-from-browser` with a dedicated profile** (YouTube-only, ideally one Firefox container) | Works with a throwaway login browser on the Pi (see below) | Re-login only when Google ends the session | Plaintext `cookies.sqlite`, but holds only the YouTube account | None | **Chosen source.** |
+| **D. `--cookies-from-browser` with a dedicated profile** (YouTube-only, ideally one Firefox container) | Works with a throwaway login browser on the Pi (see below) | Re-login only when Google ends the session | Plaintext `cookies.sqlite`, but holds only the YouTube account | None | Only for a broker, which was dropped. Kept for reference. |
 | **E. sops/age-encrypted files** | Works, but the age key must live on the Pi to decrypt | Manual | Encrypted on disk and in git/backups | n/a | Protects copies of the file (backups, git), not the running box where the key sits next to it. Optional extra for `secrets/`, not the answer here. |
 | **F. Password manager CLI** (`bw`/`bws`, `rbw`, `pass`, Podman `pass` secret driver) | Needs an unlocked vault: a master password, API token or passphrase-less GPG key on the Pi | Manual (the vault holds an exported cookie file) | Encrypted in the vault, unlock secret on disk | n/a | Moves the secret into a vault and puts the vault's key on the same disk. More moving parts, little gain on a single headless host. |
-| **G. Credential broker sidecar** handing out short leases | Works | Depends on its source (pair with D) | Source only in the broker container; yt-diff never mounts it | Leases are throwaway copies, so write-back is harmless | **Chosen delivery.** |
+| **G. Credential broker sidecar** handing out short leases | Works | Depends on its source (pair with D) | Source only in the broker container; yt-diff never mounts it | Leases are throwaway copies, so write-back is harmless | Dropped by the owner as overkill (2026-12-12). |
 
 ## Recommendation
 
-**Build a lease model: yt-diff asks for a YouTube cookie only after yt-dlp
-says it needs one, gets a throwaway copy scoped to one download or one
-listing, and the copy is deleted when that job ends. The cookies come from a
-dedicated Firefox profile that only a small broker container can read.**
+**Build a lease model inside yt-diff: yt-dlp never sees the stored cookie
+file. Each download or listing that needs a login gets a throwaway copy on
+`tmpfs`, the copy is merged back (add/refresh only, never delete) and wiped
+when the job ends. X uses it first, as the template; YouTube plugs in later
+and only asks for a lease after yt-dlp says it needs a login.**
 
-Build it in two steps so the first is useful on its own and the second does not
-change yt-diff's code paths again.
-
-### Step 1: leases inside yt-diff (no new container)
+### Step 1: leases inside yt-diff (the whole build)
 
 1. **`CredentialProvider` interface** in `src/credentials/`:
    `lease({ site, scope: "download" | "listing", ref }) → { cookiesPath, release() }`.
@@ -173,9 +172,16 @@ change yt-diff's code paths again.
      there is no shared write-back race.
    - Listing: one lease for the whole listing (all chunks of a channel
      index), released when the listing finishes or is cancelled.
-   - Hard TTL per lease (proposed 30 min download, 3 h listing) enforced by
-     a sweeper, plus a sweep of `/run/ytdiff-leases/` at startup. `tmpfs`
-     means a reboot or container recreate wipes everything.
+   - Hard TTL per lease (proposed 30 min download, 3 h listing). Deleting the
+     file alone is not expiry: a running yt-dlp still holds the cookies in
+     memory and writes the file again on close. So the lease records the
+     process using it, and on expiry the provider sends SIGTERM, waits a
+     grace period, sends SIGKILL, waits for exit, and only then wipes the
+     file. An expired lease is not merged back. A listing checks its lease
+     before each chunk and ends with "lease expired" instead of running a
+     chunk against a missing file. (Raised by Codex on PR #164.)
+   - A sweep of `/run/ytdiff-leases/` at startup. `tmpfs` means a reboot or
+     container recreate wipes everything.
    - Release = overwrite then unlink. (On `tmpfs` the overwrite is belt and
      braces; there is no disk block to recover.)
 5. **Log and output hygiene.**
@@ -192,67 +198,22 @@ change yt-diff's code paths again.
      the path's contents: "lease yt/listing for <playlistUrl> issued",
      "released", "expired by sweeper". That doubles as an audit trail.
    - Drop the `logger.debug("Using cookies file …")` lines.
-6. **Tests.** Unit: lease lifecycle (issue, release, TTL sweep, startup sweep),
+6. **Tests.** Unit: lease lifecycle (issue, release, TTL expiry with a fake
+   yt-dlp that is still running and writes on close: no file left, source
+   unchanged; startup sweep), merge-back (refresh kept, deletion ignored,
+   past expiry ignored),
    the auth-failure classifier against captured yt-dlp messages, the scrubber,
    and the flag refusal. E2E (yt-diff-tests): teach mock-tube to answer one
    URL with the age-gate error unless a cookie is sent, and assert the retry
    leases, succeeds, and leaves `/run/ytdiff-leases/` empty.
 
-### Step 2: broker sidecar with a dedicated Firefox profile
+### Not building: broker sidecar
 
-1. **`yt-cred-broker` container.** Our own code, not a third-party product:
-   a new image (`python:3-slim` plus the `yt_dlp` package, about 200 lines in
-   `broker/` in this repo, built by the same CI). It imports yt-dlp's
-   `extract_cookies_from_browser` and nothing else. It alone mounts the
-   profile, read-only. It listens on a Unix socket in a shared volume; no TCP
-   port, no network at all (`network_mode: none`). It holds the merge-back
-   logic from step 1 for its own sources.
-2. **Lease request**: yt-diff's `BrokerProvider` sends
-   `{site, scope, ref, ttl}`. The broker reads the profile with
-   `firefox:/profile::YouTube`, keeps only `.youtube.com`/`.google.com`
-   cookies, writes the Netscape file into the shared `tmpfs` lease directory
-   and returns its path. It runs the release and TTL sweep itself, so a
-   crashed yt-diff cannot leave a lease behind past its TTL.
-3. **The profile (owner's choice: prepared on the laptop, copied to the
-   Pi).** On the laptop, create a **new, dedicated** Firefox profile
-   (`firefox -P`), add a "YouTube" Firefox container, sign in to the
-   secondary account there, and quit Firefox (quitting checkpoints the WAL,
-   so fact 2's caveat does not bite). Copy only `cookies.sqlite` and
-   `containers.json` from that profile to the Pi's profile volume (a small
-   `scripts/push-yt-profile.sh` does the copy over SSH, run by the owner).
-   Rules that keep this working:
-   - Never browse with that profile afterwards. If the laptop rotates the
-     session, the Pi's copy dies (fact 5).
-   - Never copy the everyday profile: it carries every site's cookies (fact 3).
-   - Signing in from the laptop's IP and using the cookies from the Pi's VPN
-     egress is an IP mismatch Google may challenge. If that bites, the
-     fallback is a temporary login browser on the Pi (`docker compose
-     --profile yt-login up yt-login`, Firefox behind noVNC, LAN only), which
-     the owner prefers to avoid.
-   **On the IdeaPad** (Firefox installed on the same machine, compose on
-   the same machine) there is nothing to copy: the broker mounts the
-   dedicated profile directory straight from the host, read-only, e.g.
-   `~/.mozilla/firefox/<id>.yt-diff:/profile:ro` (snap Firefox keeps it under
-   `~/snap/firefox/common/.mozilla/firefox/`, Flatpak under
-   `~/.var/app/org.mozilla.firefox/.mozilla/firefox/`). The broker runs as the
-   host user's UID (1000) because profile directories are `0700`. On each
-   lease it copies `cookies.sqlite` **and** `cookies.sqlite-wal` to its tmpfs
-   and reads them with sqlite, so cookies Firefox wrote seconds ago are seen
-   even while Firefox is open (this is the fix for fact 2's caveat; plain
-   `--cookies-from-browser` copies only the main file). Here the dedicated
-   profile may be used as a live browser: Firefox keeps rotating the
-   session and every lease reads the current values, which is the "never
-   rotate by hand" setup. Firefox talks to Google; the broker only reads the
-   files Firefox leaves on disk. Firefox needs no extension and no change.
-
-4. **When the session ends** (Google signs it out), leases start failing with
-   the auth marker *after* a lease. The broker marks the source stale, yt-diff
-   stops asking for a cool-down period, and the bot sends one message:
-   "YouTube sign-in expired; run the yt-login container." No manual cookie
-   export ever.
-5. **What yt-diff loses access to**: the profile, the source cookies, and the
-   broker's code path. It holds a cookie only while a lease is open, and only
-   the YouTube part.
+A separate no-network container that alone reads a dedicated Firefox profile
+(`--cookies-from-browser firefox:/profile::YouTube`) and hands out leases.
+Dropped by the owner on 2026-12-12 as overkill. If it ever comes back, the
+`CredentialProvider` interface from step 1 is where it plugs in, and the
+research above (facts 2-5) still applies.
 
 ### What this does and does not protect against
 
@@ -260,41 +221,39 @@ change yt-diff's code paths again.
   that wipes the source; stale copies lying around; any yt-dlp run for an
   unrelated site (a compromised extractor, a hostile page) finding a Google
   session on disk; the yt-diff container's backups or volume containing it.
-- Does not protect: root on the Pi, or a compromised broker. The profile is
-  plaintext on the Pi's disk. Full-disk encryption on the Pi, or sops/age for
-  backups of the profile volume, are the layers for that, and out of scope.
+- Does not protect: root on the host, or the yt-diff process itself. The
+  source file is plaintext in the `ytdiff-creds` volume. Full-disk encryption,
+  or sops/age for backups of that volume, are the layers for that, and out of
+  scope.
 - While a lease is open, the yt-dlp process holding it can read it. That is
   the point of short, scoped leases.
 - **Not yet: other jobs running at the same time.** Every yt-dlp process
   runs as the same container user (`spawnPythonProcess`, `index.ts:207`), so
   while a lease is open, an unrelated job's yt-dlp could read
   `/run/ytdiff-leases/`. Mode `0600` and random names do not stop a same-UID
-  process. Closing this is decision 5. Until then the guarantee is "no
-  credential on disk when no lease is open", not "only the leasing job can
-  read it". (Raised by Codex on PR #164.)
+  process. The owner chose to accept this (decision 5). The guarantee is
+  "no copy outside the source file when no lease is open", not "only the
+  leasing job can read it". (Raised by Codex on PR #164.)
 
 ## Rollout
 
 Each item is one PR, in order. All tested against the seed DB and mock-tube;
 nothing runs against the Pi. The owner deploys.
 
-1. `feat/credential-leases`: `CredentialProvider`, `FileProvider`, lease dir on
-   `tmpfs`, X moved to a read-only secret + lease, scrubber, flag refusal,
-   tests. Compose: replace the read-write cookie bind mount with an `x_cookies`
-   secret and a `tmpfs` at `/run/ytdiff-leases`.
+1. `feat/credential-leases`: `CredentialProvider`, `FileProvider`, lease dir
+   on `tmpfs`, merge-back, TTL with process stop, X moved onto leases,
+   scrubber, flag refusal, tests. Compose: replace the read-write cookie bind
+   mount with an `x_cookies` secret (seed), a `ytdiff-creds` named volume for
+   the source and a `tmpfs` at `/run/ytdiff-leases`.
 2. `feat/youtube-auth-retry` (**deferred** until the secondary Google
    account exists): auth-failure classifier and retry-with-lease for YouTube
    downloads and listings (no lease on the bot check), with
    `YOUTUBE_COOKIES_FILE` served through `FileProvider`. Mock-tube age-gate
    fixture.
-3. `feat/cred-broker` (if decision 4 says yes): the broker container,
-   `BrokerProvider`, `scripts/push-yt-profile.sh`, stale-source notification. `FileProvider` stays for X and
-   for setups without a broker.
-4. Docs: update `docs/YOUTUBE_AUTH_AND_SCRAPING.md` and the env files; a short
-   runbook for preparing and copying the profile.
+3. Docs: update `docs/YOUTUBE_AUTH_AND_SCRAPING.md` and the env files.
 
-Deploy note for the owner: step 1 changes compose (secret instead of bind
-mount). The X cookie file has to be re-exported once anyway after the RCA;
+Deploy note for the owner: step 1 changes compose (secret + volume instead
+of the bind mount). The X cookie file has to be re-exported once anyway after the RCA;
 put the fresh export in `secrets/x_cookies.txt`.
 
 ## Decisions for the owner
@@ -306,21 +265,18 @@ Answered 2026-12-12:
    account. The main account is not used.
 2. **Bot-check failures:** never take a lease. Only age gate, private and
    members-only do.
-3. **Profile:** prepared on the laptop in a dedicated profile and copied to
-   the Pi (step 2, item 3). Login browser on the Pi is the fallback only.
-
-Open:
-
-4. **Step 2 at all**, or stop after step 1 (read-only source file plus
-   throwaway copies, with manual re-export when the session dies).
-5. **Lease isolation between concurrent jobs.** Recommended: yt-dlp stops
-   running as the app's own user. Every run uses an unprivileged user
-   (`ytdiff-dl`), and only runs that hold a lease use a second one
-   (`ytdiff-cred`). The lease directory is owned by the app user with group
-   `ytdiff-cred` (dir `0750`, files `0660`: group-writable, because
-   yt-dlp's jar save opens the file in place, `yt_dlp/cookies.py:1303`), so a `ytdiff-dl` run cannot list
-   or read it. Switching user per spawn needs `CAP_SETUID`/`CAP_SETGID` for
-   the Deno process (or a tiny root-owned launcher), and the download folder
-   must stay writable by both users through a shared group. More container
-   plumbing than anything else in step 1. Cheaper alternative: accept the
-   gap and keep it documented.
+3. **Where to sign in:** on the laptop, not the Pi. With no broker, that
+   means: when YouTube lands, sign in to the secondary account in a
+   dedicated Firefox profile on the laptop, export its YouTube cookies once
+   into `secrets/youtube_cookies.txt` (the seed), and stop using that
+   profile so it does not rotate the session (fact 5). Merge-back keeps
+   whatever cookies yt-dlp refreshes; when Google ends the session anyway,
+   the jobs report "login required" and it is one re-export.
+4. **Broker sidecar (old step 2):** not built, overkill.
+5. **Separate user for jobs holding a cookie:** not built. It would make
+   files that a cookie-holding job downloads land on the host owned by a
+   different UID than everything else in the save path, so the app's own
+   later moves, renames and deletes (filing, deletion) would need a shared
+   group, `umask 002` and setgid directories on the host to keep working,
+   plus `CAP_SETUID` in the container. Not worth it for X cookies the owner
+   does not consider sensitive. Revisit when YouTube cookies land.
