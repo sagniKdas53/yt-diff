@@ -101,7 +101,7 @@ and only asks for a lease after yt-dlp says it needs a login.**
 1. **`CredentialProvider` interface** in `src/credentials/`:
    `lease({ site, scope: "download" | "listing", ref }) → { cookiesPath, release() }`.
    The first provider, `FileProvider`, reads a source file that yt-dlp
-   never sees (`/var/lib/ytdiff-creds/<site>_cookies.txt`, seeded once from
+   never sees (`/var/lib/ytdiff-creds/<site>_cookies.txt`, seeded from
    the `<site>_cookies` Docker secret) and writes a copy to
    `/run/ytdiff-leases/<leaseId>.txt` (mode `0600`) on a `tmpfs` mount.
 2. **yt-dlp only ever sees the lease file.** `buildSiteArgs` stops reading
@@ -135,7 +135,13 @@ and only asks for a lease after yt-dlp says it needs a login.**
 
    The source file then lives in a directory only the provider writes
    (`/var/lib/ytdiff-creds/x_cookies.txt`, `0600`, a small named volume),
-   seeded once from `secrets/x_cookies.txt`. It is not passed to yt-dlp.
+   seeded from `secrets/x_cookies.txt`. It is not passed to yt-dlp.
+   **Replacing a dead session:** yt-diff keeps a copy of the seed it last
+   applied (`<source>.seed`). At startup, if the seed's content differs from
+   that copy, the seed replaces the source (and any refreshes merged into it).
+   So the recovery is: re-export into the seed file, recreate yt-diff. No
+   lease can be open at that point, since leases only exist while a yt-dlp
+   run does and startup wipes leftovers. (As built in #165; raised by Codex.)
    Sessions that die server-side still die (the merge cannot revive them),
    but the failure shows as "login required" instead of a silently emptied
    file, and the bot can say so.
@@ -230,6 +236,13 @@ research above (facts 2-5) still applies.
   that wipes the source; stale copies lying around; any yt-dlp run for an
   unrelated site (a compromised extractor, a hostile page) finding a Google
   session on disk; the yt-diff container's backups or volume containing it.
+- Does not protect against a compromised yt-dlp run (a hostile page or
+  extractor). Every yt-dlp process runs as the app's UID, so it can read or
+  rewrite the source file in `ytdiff-creds` and any open lease, whether or not
+  its own run holds one. Leases keep the source out of yt-dlp's *normal*
+  write-back and out of logs; they are not a sandbox. Closing this needs a
+  separate UID, which the owner declined (decision 5). (Raised by Codex on
+  PR #164.)
 - Does not protect: root on the host, or the yt-diff process itself. The
   source file is plaintext in the `ytdiff-creds` volume. Full-disk encryption,
   or sops/age for backups of that volume, are the layers for that, and out of
