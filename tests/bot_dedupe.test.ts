@@ -1,4 +1,4 @@
-import { assertEquals } from "std/assert/mod.ts";
+import { assert, assertEquals, assertStringIncludes } from "std/assert/mod.ts";
 import { createBotCore } from "../src/bot/core.ts";
 import type { BotStore, VideoRecord } from "../src/bot/store.ts";
 import type {
@@ -39,8 +39,16 @@ const liveCores: { unsubscribe: () => void }[] = [];
  * @param video - The row the store should report, or null for "not indexed"
  * @param saveLocation - Where hasFileOnDisk will look
  */
-function harness(video: VideoRecord | null, saveLocation: string): Harness {
+function harness(
+  video: VideoRecord | null,
+  saveLocation: string,
+  postVideos: VideoRecord[] = [],
+  /** Set when `video` is a whole post stored as one row (pre-split). */
+  collapsed = false,
+): Harness {
   const calls: Harness["calls"] = { listing: [], enqueue: [], delivered: [] };
+  // The per-video rows of a multi-video X post exist once it has been listed.
+  const indexedPost = () => (calls.listing.length > 0 ? postVideos : []);
   const submissionUpdates: Record<string, unknown>[] = [];
   const sent: string[] = [];
 
@@ -69,8 +77,15 @@ function harness(video: VideoRecord | null, saveLocation: string): Harness {
       return Promise.resolve();
     },
     findVideoByUrl: (videoUrl) =>
-      Promise.resolve(video && video.videoUrl === videoUrl ? video : null),
+      Promise.resolve(
+        video && video.videoUrl === videoUrl
+          ? video
+          : indexedPost().find((v) => v.videoUrl === videoUrl) ?? null,
+      ),
     findVideosByVideoId: () => Promise.resolve([]),
+    findXPostVideos: () => Promise.resolve(indexedPost()),
+    isCollapsedPostRow: (videoUrl) =>
+      Promise.resolve(collapsed && video?.videoUrl === videoUrl),
     listSubmissions: () => Promise.resolve([]),
     searchVideos: () => Promise.resolve([]),
     findPlaylistByUrl: () => Promise.resolve(null),
@@ -99,13 +114,15 @@ function harness(video: VideoRecord | null, saveLocation: string): Harness {
         return Promise.resolve({ mode: "upload" as const });
       },
       buildSignedUrl: () => "https://example.test/f",
+      buildPlayerUrl: (videoUrl: string) =>
+        `https://example.test/watch?v=${videoUrl}`,
     } as unknown as Parameters<typeof createBotCore>[0]["delivery"],
     listItemsConcurrently: (items) => {
       calls.listing.push(items[0].url);
       return Promise.resolve([{ url: items[0].url, status: "completed" }]);
     },
     resolveAndEnqueue: (urls) => {
-      calls.enqueue.push(urls[0]);
+      calls.enqueue.push(...urls);
       return Promise.resolve({
         items: [{ url: urls[0], queuePosition: 1 }],
         notIndexed: [],
@@ -272,4 +289,69 @@ Deno.test("dedupe - the same URL twice in flight is rejected once", async () => 
     assertEquals(h.calls.enqueue.length, 1);
     assertEquals(h.sent.includes("That one is already in progress."), true);
   });
+});
+
+Deno.test("multi-video X post - one message lists every video and all are queued", async () => {
+  // A four-video post used to be stored as one row and fetched once; the bot
+  // then sent that one file. Now it answers with the list instead.
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos: VideoRecord[] = [1, 2, 3, 4].map((n) => ({
+    videoUrl: `${post}/video/${n}`,
+    videoId: `media-${n}`,
+    title: `post #${n}`,
+    downloadStatus: false,
+    fileName: null,
+    saveDirectory: "",
+    approximateSize: 1024,
+  }));
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(null, saveLocation, videos);
+    await h.handle(post);
+
+    assertEquals(h.calls.listing, [post]);
+    assertEquals(h.calls.enqueue, videos.map((v) => v.videoUrl));
+    assertEquals(h.calls.delivered, []);
+    const list = h.sent.find((text) =>
+      text.startsWith("This post has 4 videos")
+    );
+    assert(list !== undefined, "the bot must send the list");
+    for (const video of videos) {
+      assertStringIncludes(
+        list,
+        `https://example.test/watch?v=${video.videoUrl}`,
+      );
+      assertStringIncludes(list, video.title);
+    }
+    const settled = h.submissionUpdates.find((u) => u.status === "downloaded");
+    assertEquals(settled?.canonicalUrl, `${post}/video/1`);
+  });
+});
+
+Deno.test("multi-video X post - a row stored before the split is indexed again, not sent", async () => {
+  // What listing used to write: the whole post as one row, holding the last
+  // video, with that video's file on disk.
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos: VideoRecord[] = [1, 2, 3, 4].map((n) => ({
+    videoUrl: `${post}/video/${n}`,
+    videoId: `media-${n}`,
+    title: `post #${n}`,
+    downloadStatus: false,
+    fileName: null,
+    saveDirectory: "",
+    approximateSize: 1024,
+  }));
+  const collapsedRow: VideoRecord = {
+    ...downloadedVideo,
+    videoUrl: post,
+    title: "post #4",
+  };
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(collapsedRow, saveLocation, videos, true);
+    await h.handle(post);
+
+    assertEquals(h.calls.delivered, [], "the stale file must not be sent");
+    assertEquals(h.calls.listing, [post]);
+    assertEquals(h.calls.enqueue, videos.map((v) => v.videoUrl));
+    assert(h.sent.some((text) => text.startsWith("This post has 4 videos")));
+  }, true);
 });

@@ -355,9 +355,11 @@ Deno.test("processStreamingVideoInformation - a nonsense position falls back to 
   }
 });
 
-Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores positions entirely", async () => {
-  // Everything there sits at the index the caller chose; it is not an ordered
-  // playlist and a reported position would be meaningless in it.
+Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores reported positions", async () => {
+  // Everything there is counted from the index the caller chose; it is not an
+  // ordered playlist and a reported position would be meaningless in it. A
+  // link that yields several entries (the videos of one X post) gets them
+  // one after another, in the order yt-dlp listed them.
   const reads = installReads();
   const { calls, restore } = install();
   try {
@@ -368,7 +370,7 @@ Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores p
       false,
     );
 
-    assertEquals(positionsWritten(calls), [99, 99]);
+    assertEquals(positionsWritten(calls), [99, 100]);
   } finally {
     restore();
     reads.restore();
@@ -423,6 +425,82 @@ Deno.test("ingest - a video stores its facets", async () => {
     ) {
       assert(updated.includes(column), `updateOnDuplicate lacks ${column}`);
     }
+  } finally {
+    restore();
+    reads.restore();
+  }
+});
+
+/** One video of a four-video X post, as yt-dlp reports it. */
+function xPostLine(n: number): string {
+  return JSON.stringify({
+    webpage_url: "https://x.com/someone/status/2132038276970406214",
+    id: `21319235273057${n}`,
+    title: `post #${n}`,
+    filesize_approx: "NA",
+    playlist_index: n,
+    playlist_count: 4,
+    n_entries: 4,
+  });
+}
+
+Deno.test("ingest - each video of a multi-video X post gets its own row", async () => {
+  // All four share the post's webpage_url; keyed by it they collapsed into
+  // one row holding "#4", mapped four times.
+  const reads = installReads();
+  const { calls, restore } = install();
+  try {
+    await processStreamingVideoInformation(
+      [1, 2, 3, 4].map(xPostLine),
+      "None",
+      133,
+      false,
+    );
+
+    const videos = calls
+      .filter((call) => call.model === "VideoMetadata")
+      .flatMap((call) => call.rows);
+    assertEquals(
+      videos.map((row) => row.videoUrl),
+      [1, 2, 3, 4].map((n) =>
+        `https://x.com/someone/status/2132038276970406214/video/${n}`
+      ),
+    );
+    assertEquals(videos.map((row) => row.title), [
+      "post #1",
+      "post #2",
+      "post #3",
+      "post #4",
+    ]);
+    // One mapping each, in post order, rather than four onto one row.
+    assertEquals(positionsWritten(calls), [133, 134, 135, 136]);
+  } finally {
+    restore();
+    reads.restore();
+  }
+});
+
+Deno.test("ingest - a single-video X post keeps the post URL", async () => {
+  const reads = installReads();
+  const { calls, restore } = install();
+  try {
+    await processStreamingVideoInformation(
+      [
+        JSON.stringify({
+          webpage_url: "https://x.com/someone/status/1",
+          id: "9",
+          title: "one",
+          filesize_approx: "NA",
+        }),
+      ],
+      "None",
+      1,
+      false,
+    );
+    const [row] = calls
+      .filter((call) => call.model === "VideoMetadata")
+      .flatMap((call) => call.rows);
+    assertEquals(row.videoUrl, "https://x.com/someone/status/1");
   } finally {
     restore();
     reads.restore();

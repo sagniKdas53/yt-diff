@@ -1,6 +1,7 @@
 import { logger } from "../logger.ts";
 import { exists } from "../utils/fs.ts";
 import { join } from "../utils/path.ts";
+import { xPostIdWithoutIndex } from "../utils/url.ts";
 import type { VideoRecord } from "./store.ts";
 import type { BotRuntime, PendingSubmission } from "./runtime.ts";
 import { editAck, fail, reply, settle } from "./replies.ts";
@@ -19,6 +20,13 @@ export async function resolveIndexedVideo(
   const direct = await rt.deps.store.findVideoByUrl(canonicalUrl);
   if (direct) {
     return direct;
+  }
+
+  // A multi-video X post is stored one row per video; the post URL itself
+  // answers with its first video, and `resolvePostVideos` has the rest.
+  const postVideos = await resolvePostVideos(rt, canonicalUrl);
+  if (postVideos.length > 0) {
+    return postVideos[0];
   }
 
   let host: string;
@@ -45,6 +53,19 @@ export async function resolveIndexedVideo(
       return false;
     }
   }) ?? null;
+}
+
+/**
+ * Every video of a multi-video X post, in order, for a post URL that names no
+ * single video. Empty for anything else, including a single-video post.
+ */
+export async function resolvePostVideos(
+  rt: BotRuntime,
+  canonicalUrl: string,
+): Promise<VideoRecord[]> {
+  const statusId = xPostIdWithoutIndex(canonicalUrl);
+  if (!statusId) return [];
+  return await rt.deps.store.findXPostVideos(statusId);
 }
 
 /** True when the row claims a download and the media file is really there. */
@@ -141,7 +162,7 @@ export function queuePositionFor(
  * page it sits on is a much smaller loss than marking that upload as failed
  * and telling the user to send it again.
  */
-async function buildPlayerLink(
+export async function buildPlayerLink(
   rt: BotRuntime,
   videoUrl: string,
 ): Promise<string> {

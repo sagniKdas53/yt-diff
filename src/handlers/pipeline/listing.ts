@@ -22,7 +22,7 @@ import type {
   PipelineHandlerDependencies,
 } from "./types.ts";
 import { ProcessExitCodes } from "./types.ts";
-import { isSiteXDotCom, normalizeUrl } from "../../utils/url.ts";
+import { isSiteXDotCom } from "../../utils/url.ts";
 import type { ProcessStatus, ProcessStatusOptions } from "./process-manager.ts";
 import { chunkPlaylistLines, type PlaylistChunk } from "./chunks.ts";
 import {
@@ -33,7 +33,10 @@ import {
 } from "./singleflight.ts";
 import { createYtDlpLauncher, type YtDlpLauncher } from "./ytdlp.ts";
 import { fetchPlaylistItemsChunked } from "../youtube-api.ts";
-import { processStreamingVideoInformation } from "./ingest-chunk.ts";
+import {
+  itemVideoUrl,
+  processStreamingVideoInformation,
+} from "./ingest-chunk.ts";
 import { addPlaylist } from "./playlist-records.ts";
 
 /**
@@ -1050,14 +1053,12 @@ async function handleSingleVideoStreaming(
       return handleEmptyResponse(rt, videoUrl);
     }
 
+    // Keyed by the first entry, under the key ingest writes, so a link listed
+    // again lands where it was: one video on its own row, or a multi-video
+    // post on the run of rows that starts at its first video.
     const existingMapping = await PlaylistVideoMapping.findOne({
       where: {
-        videoUrl: chunkItems.length === 1
-          ? normalizeUrl(
-            JSON.parse(chunkItems[0]).webpage_url ||
-              JSON.parse(chunkItems[0]).url || "",
-          )
-          : "",
+        videoUrl: itemVideoUrl(JSON.parse(chunkItems[0])),
         playlistUrl,
       },
     });

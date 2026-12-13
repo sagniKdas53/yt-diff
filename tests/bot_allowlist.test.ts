@@ -86,6 +86,8 @@ function coreWith(allowedChatIds: string[], spy: SpyAdapter) {
       updateSubmission: explode("updateSubmission"),
       findVideoByUrl: explode("findVideoByUrl"),
       findVideosByVideoId: explode("findVideosByVideoId"),
+      findXPostVideos: explode("findXPostVideos"),
+      isCollapsedPostRow: explode("isCollapsedPostRow"),
       listSubmissions: explode("listSubmissions"),
       searchVideos: explode("searchVideos"),
       findPlaylistByUrl: explode("findPlaylistByUrl"),

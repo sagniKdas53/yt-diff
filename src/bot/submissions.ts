@@ -1,10 +1,12 @@
 import { NO_MONITORING } from "./commands.ts";
 import { runPlaylistIndex } from "./indexing.ts";
 import {
+  buildPlayerLink,
   deliverVideo,
   hasFileOnDisk,
   queuePositionFor,
   resolveIndexedVideo,
+  resolvePostVideos,
 } from "./deliver.ts";
 import { editAck, fail, reply, settle } from "./replies.ts";
 import { formatBytes } from "./deliver.ts";
@@ -147,10 +149,22 @@ export async function handleSubmission(
     return;
   }
 
+  // A multi-video post answers with a list of its videos, whatever tier it
+  // would otherwise land in.
+  if (await answerWithPostVideos(rt, entry, canonicalUrl)) {
+    return;
+  }
+
   // Tier 1: already downloaded and the file is still on disk. No listing, no
   // download, no yt-dlp process — and downloadedByBot stays false so the
   // reaper never touches a file the bot did not fetch.
-  const known = await resolveIndexedVideo(rt, canonicalUrl);
+  let known = await resolveIndexedVideo(rt, canonicalUrl);
+  // A post indexed before its videos got a row each sits on one row whose
+  // file is whichever video came last. It is indexed again rather than
+  // trusted, which gives each video its row and the user the list.
+  if (known && await rt.deps.store.isCollapsedPostRow(known.videoUrl)) {
+    known = null;
+  }
   if (known && await hasFileOnDisk(rt, known)) {
     if (mode === "store") {
       // Nothing to do: /download asked for it on the server, and it is.
@@ -259,6 +273,10 @@ export async function handleSubmission(
     return;
   }
 
+  if (await answerWithPostVideos(rt, entry, canonicalUrl)) {
+    return;
+  }
+
   // Re-resolve: listing stores yt-dlp's webpage_url, which may differ from
   // the URL we canonicalised.
   const indexed = await resolveIndexedVideo(rt, canonicalUrl);
@@ -278,6 +296,76 @@ export async function handleSubmission(
   });
   entry.estimatedSize = indexed.approximateSize;
   await enqueue(rt, entry, canonicalUrl, indexed.videoUrl);
+}
+
+/**
+ * Answers a multi-video X post with one message listing its videos.
+ *
+ * Sending one file would be arbitrary (it used to be the last video, the only
+ * one the row kept), and an upload per video for one link is noise. Instead
+ * every video not already on the server is queued for download there, and the
+ * chat gets a single message with each video's title and player link. The
+ * submission is settled as stored on the server, like /download, so the
+ * reaper leaves the files alone.
+ *
+ * Returns false, doing nothing, for anything but a post with 2+ videos.
+ */
+async function answerWithPostVideos(
+  rt: BotRuntime,
+  entry: PendingSubmission,
+  canonicalUrl: string,
+): Promise<boolean> {
+  const videos = await resolvePostVideos(rt, canonicalUrl);
+  if (videos.length < 2) {
+    return false;
+  }
+
+  const missing: string[] = [];
+  for (const video of videos) {
+    if (!(await hasFileOnDisk(rt, video))) {
+      missing.push(video.videoUrl);
+    }
+  }
+  let queueNote = "";
+  if (missing.length > 0) {
+    try {
+      await rt.deps.resolveAndEnqueue(missing, "None");
+      queueNote = missing.length === videos.length
+        ? "\n\nDownloading them to the server now; each link plays once its download finishes."
+        : `\n\nDownloading the ${missing.length} not on the server yet; each link plays once its download finishes.`;
+    } catch (error) {
+      queueNote = `\n\nCouldn't queue the downloads: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`;
+    }
+  }
+
+  const lines: string[] = [];
+  for (const [index, video] of videos.entries()) {
+    const link = await buildPlayerLink(rt, video.videoUrl);
+    lines.push(`${index + 1}. ${video.title || video.videoUrl}\n${link}`);
+  }
+  const text = `This post has ${videos.length} videos:\n\n${
+    lines.join("\n\n")
+  }${queueNote}`;
+
+  await settle(rt, entry, canonicalUrl, {
+    canonicalUrl: videos[0].videoUrl,
+    status: "downloaded",
+    deliveryMode: "none",
+    retention: "persistent",
+    expiresAt: null,
+  });
+  const sent = await reply(entry.adapter, entry.target, text, {
+    notify: true,
+  });
+  if (entry.ack) {
+    await editAck(
+      entry,
+      sent ? `${videos.length} videos in that post: list below.` : text,
+    );
+  }
+  return true;
 }
 
 export async function enqueue(

@@ -8,6 +8,7 @@ import {
   VideoMetadata,
 } from "../db/models.ts";
 import { removeVideoFiles } from "../handlers/videoFiles.ts";
+import { xMultiVideoEntryUrl, xPostIdWithoutIndex } from "../utils/url.ts";
 import type { BotPlatform } from "./types.ts";
 
 /**
@@ -126,6 +127,17 @@ export interface BotStore {
   updateSubmission(id: string, fields: Record<string, unknown>): Promise<void>;
   findVideoByUrl(videoUrl: string): Promise<VideoRecord | null>;
   findVideosByVideoId(videoId: string): Promise<VideoRecord[]>;
+  /**
+   * The per-video rows of a multi-video X post (`…/status/<id>/video/<n>`),
+   * in video order.
+   */
+  findXPostVideos(statusId: string): Promise<VideoRecord[]>;
+  /**
+   * True when this row is a whole multi-video X post stored as one video:
+   * what listing wrote before each video got its own row. Its file, if any,
+   * is whichever video was written last.
+   */
+  isCollapsedPostRow(videoUrl: string): Promise<boolean>;
   listSubmissions(chatId: string, limit: number): Promise<SubmissionRecord[]>;
   /** Free-text search over indexed videos, by title or URL. */
   searchVideos(query: string, limit: number): Promise<VideoRecord[]>;
@@ -316,6 +328,39 @@ export function createSequelizeBotStore(): BotStore {
         limit: 25,
       });
       return rows.map(toVideoRecord);
+    },
+
+    async findXPostVideos(statusId) {
+      if (!/^\d+$/.test(statusId)) return [];
+      const rows = await VideoMetadata.findAll({
+        where: { videoUrl: { [Op.like]: `%/status/${statusId}/video/%` } },
+        limit: 25,
+      });
+      const videoNumber = (url: string) =>
+        Number(url.match(/\/video\/(\d+)$/)?.[1] ?? Infinity);
+      return rows.map(toVideoRecord).sort((a, b) =>
+        videoNumber(a.videoUrl) - videoNumber(b.videoUrl)
+      );
+    },
+
+    async isCollapsedPostRow(videoUrl) {
+      if (!xPostIdWithoutIndex(videoUrl)) return false;
+      const row = await VideoMetadata.unscoped().findOne({
+        where: { videoUrl },
+        attributes: ["videoUrl", "raw_metadata"],
+      });
+      const raw = row?.getDataValue("raw_metadata") as
+        | Record<string, unknown>
+        | null
+        | undefined;
+      if (!raw || typeof raw !== "object") return false;
+      // The row's stored yt-dlp line says it was one entry of a post with
+      // several videos, yet it is keyed by the bare post.
+      return xMultiVideoEntryUrl(
+        videoUrl,
+        raw.playlist_index,
+        raw.playlist_count ?? raw.n_entries,
+      ) !== null;
     },
 
     async searchVideos(query, limit) {

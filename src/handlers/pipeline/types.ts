@@ -582,6 +582,9 @@ export interface StreamedItemData extends Record<string, unknown> {
    * skipped, which is the whole reason it is read: emission order does not.
    */
   playlist_index?: number;
+  /** How many items the playlist holds; 2+ on a multi-video X post. */
+  playlist_count?: number;
+  n_entries?: number;
   thumbnail?: string | null;
   title?: string;
   id?: string;

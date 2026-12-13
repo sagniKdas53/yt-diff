@@ -437,6 +437,93 @@ export function normalizeUrl(url: string): string {
   return result;
 }
 
+/** An x.com / twitter.com post path, with an optional `/video/N` or `/photo/N`. */
+const X_POST_PATH = /^(\/[^/]+\/status\/(\d+))(?:\/(?:video|photo)\/(\d+))?$/;
+
+function isXHost(hostname: string): boolean {
+  return isHostOrSubdomain(hostname, "x.com") ||
+    isHostOrSubdomain(hostname, "twitter.com");
+}
+
+/**
+ * The URL one video of a multi-video X post is stored under.
+ *
+ * yt-dlp reports every video of such a post with the post's own
+ * `webpage_url`, so keying rows by that URL collapsed four videos into one
+ * row, overwritten by the last (the "#4" indexed four times). Each video gets
+ * `<post>/video/<n>` instead, where n is yt-dlp's `playlist_index`: the
+ * position among the post's videos, the same numbering `--playlist-items`
+ * selects by. The query string is dropped because it is per-share noise.
+ *
+ * Returns null — keep the URL as it is — for anything that is not an X post
+ * with more than one video, so single-video posts keep their existing keys.
+ */
+export function xMultiVideoEntryUrl(
+  url: string,
+  playlistIndex: unknown,
+  entryCount: unknown,
+): string | null {
+  if (
+    typeof playlistIndex !== "number" || !Number.isInteger(playlistIndex) ||
+    playlistIndex < 1 ||
+    typeof entryCount !== "number" || entryCount < 2
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!isXHost(parsed.hostname)) return null;
+  const match = parsed.pathname.match(X_POST_PATH);
+  if (!match) return null;
+  return `https://${parsed.hostname}${match[1]}/video/${playlistIndex}`;
+}
+
+/**
+ * Splits a stored multi-video entry URL back into the post URL and the video
+ * number, for handing to yt-dlp as `<post> --playlist-items <n>`.
+ *
+ * yt-dlp's own `/video/<n>` handling is not used: it ignores the number
+ * unless `--no-playlist` is set, and then it counts photos too and refuses
+ * GIFs, so it would disagree with the `playlist_index` the row was named by.
+ */
+export function splitXVideoIndex(
+  url: string,
+): { url: string; index: number } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!isXHost(parsed.hostname)) return null;
+  const match = parsed.pathname.match(X_POST_PATH);
+  if (!match || !match[3] || !parsed.pathname.includes("/video/")) return null;
+  const index = Number(match[3]);
+  if (!Number.isInteger(index) || index < 1) return null;
+  return { url: `https://${parsed.hostname}${match[1]}`, index };
+}
+
+/**
+ * The status id of an X post URL without a video number, or null.
+ *
+ * Used to find the per-video rows a multi-video post was stored as.
+ */
+export function xPostIdWithoutIndex(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!isXHost(parsed.hostname)) return null;
+  const match = parsed.pathname.match(X_POST_PATH);
+  return match && !match[3] ? match[2] : null;
+}
+
 /**
  * Canonicalizes a *playlist* URL to a stable primary-key form.
  *
