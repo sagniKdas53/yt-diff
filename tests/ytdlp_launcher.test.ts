@@ -207,21 +207,20 @@ Deno.test("launchYtDlp - the logged command carries no password", () => {
   assertStringIncludes(rendered, "https://www.iwara.tv/profile/muta81/videos");
 });
 
-Deno.test("launchYtDlp - one video of an X post is fetched from the post with --playlist-items", () => {
+Deno.test("launchYtDlp - a link to one video of an X post is passed through untouched", () => {
+  // Listing has to see the whole post: a single-video post shared as
+  // `/video/1` is stored under that link, and a multi-video post lists every
+  // video. Picking one video is the download's job (download.ts).
   const { launch } = recordingLauncher();
   const { args } = launch({
     url: "https://x.com/someone/status/2132038276970406214/video/3",
-    flags: ["-P", "home:/downloads"],
+    flags: [],
     reason: "test",
   });
 
   assertEquals(args, [
-    "--playlist-items",
-    "3",
-    "-P",
-    "home:/downloads",
     "--",
-    "https://x.com/someone/status/2132038276970406214",
+    "https://x.com/someone/status/2132038276970406214/video/3",
   ]);
 });
 

@@ -158,7 +158,13 @@ export async function handleSubmission(
   // Tier 1: already downloaded and the file is still on disk. No listing, no
   // download, no yt-dlp process — and downloadedByBot stays false so the
   // reaper never touches a file the bot did not fetch.
-  const known = await resolveIndexedVideo(rt, canonicalUrl);
+  let known = await resolveIndexedVideo(rt, canonicalUrl);
+  // A post indexed before its videos got a row each sits on one row whose
+  // file is whichever video came last. It is indexed again rather than
+  // trusted, which gives each video its row and the user the list.
+  if (known && await rt.deps.store.isCollapsedPostRow(known.videoUrl)) {
+    known = null;
+  }
   if (known && await hasFileOnDisk(rt, known)) {
     if (mode === "store") {
       // Nothing to do: /download asked for it on the server, and it is.

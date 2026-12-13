@@ -1,6 +1,6 @@
 import { config } from "../../config.ts";
 import { logger } from "../../logger.ts";
-import { appendUrlArg, splitXVideoIndex } from "../../utils/url.ts";
+import { appendUrlArg } from "../../utils/url.ts";
 import {
   type CookieLeaseManager,
   cookieLeases as defaultCookieLeases,
@@ -182,21 +182,9 @@ export function createYtDlpLauncher(deps: {
     // when the process exits (see src/credentials/cookie-leases.ts).
     const lease = cookieLeases.acquire(url, { reason });
     const cookieArgs = lease ? ["--cookies", lease.path] : [];
-    // One video of a multi-video X post is stored as `<post>/video/<n>`;
-    // yt-dlp gets the post and picks the video with --playlist-items.
-    const selection = splitXVideoIndex(url);
-    const target = selection?.url ?? url;
-    const selectionArgs = selection
-      ? ["--playlist-items", String(selection.index)]
-      : [];
     const args = appendUrlArg(
-      [
-        ...cookieArgs,
-        ...buildSiteArgs(target, config),
-        ...selectionArgs,
-        ...flags,
-      ],
-      target,
+      [...cookieArgs, ...buildSiteArgs(url, config), ...flags],
+      url,
     );
     const fullArgs = options.length > 0 ? [...options, ...args] : args;
 

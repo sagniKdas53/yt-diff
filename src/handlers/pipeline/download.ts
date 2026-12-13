@@ -45,6 +45,27 @@ import {
 import { json } from "../../utils/http.ts";
 import type { ProcessStatus, ProcessStatusOptions } from "./process-manager.ts";
 import { createYtDlpLauncher } from "./ytdlp.ts";
+import { splitXVideoIndex } from "../../utils/url.ts";
+
+/**
+ * What to hand yt-dlp to fetch exactly the video a stored URL names.
+ *
+ * One video of a multi-video X post is stored as `<post>/video/<n>`; yt-dlp
+ * gets the post and picks the video with `--playlist-items` (see
+ * `splitXVideoIndex` for why not yt-dlp's own `/video/<n>`). A post with one
+ * video ignores the flag. Only downloads do this: a listing has to see the
+ * whole post, or a single-video post shared as `/video/1` would be stored
+ * under the bare post and no longer match the link it was listed from.
+ */
+function downloadTarget(videoUrl: string): { url: string; flags: string[] } {
+  const selection = splitXVideoIndex(videoUrl);
+  return selection
+    ? {
+      url: selection.url,
+      flags: ["--playlist-items", String(selection.index)],
+    }
+    : { url: videoUrl, flags: [] };
+}
 
 /** How many stderr lines to keep as evidence of a partial run. */
 const STDERR_TAIL_LINES = 20;
@@ -605,10 +626,11 @@ export function createDownloadFlow(
           percentage: 101,
         });
 
+        const target = downloadTarget(videoUrl);
         const { process: downloadProcess } = launchYtDlp({
-          url: videoUrl,
+          url: target.url,
           options: downloadOptions,
-          flags: ["-P", "home:" + savePath],
+          flags: [...target.flags, "-P", "home:" + savePath],
           reason: `Starting download for ${videoUrl}`,
           context: { title: videoTitle, savePath },
         });
@@ -1268,10 +1290,11 @@ export function createDownloadFlow(
     // internal: an extras run isn't a job the drawer shows or acts on.
     await queue.enqueue(`extras:${newJobId()}`);
     try {
+      const target = downloadTarget(videoUrl);
       const { process: extrasProcess } = launchYtDlp({
-        url: videoUrl,
+        url: target.url,
         options: extrasOnlyOptions,
-        flags: ["-P", "home:" + savePath],
+        flags: [...target.flags, "-P", "home:" + savePath],
         reason: `Fetching missing extras for ${videoUrl}`,
         context: { savePath },
       });

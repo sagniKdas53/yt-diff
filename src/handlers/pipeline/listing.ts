@@ -1053,11 +1053,12 @@ async function handleSingleVideoStreaming(
       return handleEmptyResponse(rt, videoUrl);
     }
 
+    // Keyed by the first entry, under the key ingest writes, so a link listed
+    // again lands where it was: one video on its own row, or a multi-video
+    // post on the run of rows that starts at its first video.
     const existingMapping = await PlaylistVideoMapping.findOne({
       where: {
-        videoUrl: chunkItems.length === 1
-          ? itemVideoUrl(JSON.parse(chunkItems[0]))
-          : "",
+        videoUrl: itemVideoUrl(JSON.parse(chunkItems[0])),
         playlistUrl,
       },
     });

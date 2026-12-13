@@ -323,8 +323,11 @@ export async function processStreamingVideoInformation(
     const videoId = itemData.id || "";
     const approxSize = itemData.filesize_approx || "NA";
     const existingVideo = existingVideosMap.get(videoUrl);
+    // In "None" one listing is one link, so the chunk is that link's whole
+    // result: a single video at `chunkStartIndex`, or the videos of one post
+    // in the order the post has them, from there on.
     const absoluteIndex = playlistUrl === "None"
-      ? chunkStartIndex
+      ? chunkStartIndex + index
       : positionOf(itemData, chunkStartIndex, index);
 
     // An exact queued row means this occurrence is already on record where

@@ -83,6 +83,8 @@ interface Harness {
   row: Row;
   emitted: { event: string; payload: Record<string, unknown> }[];
   savePath: string;
+  /** The argv of every yt-dlp run, in spawn order. */
+  spawned: string[][];
   cleanup: () => void;
   /** Called after every emit; lets a test await the terminal event. */
   onEmit?: () => void;
@@ -151,6 +153,7 @@ async function harness(script: Script, row?: Partial<Row>): Promise<Harness> {
     row: state,
     emitted,
     savePath,
+    spawned: [],
     cleanup: () => {
       restoreTable();
       config.saveLocation = originalSaveLocation;
@@ -168,7 +171,10 @@ async function harness(script: Script, row?: Partial<Row>): Promise<Harness> {
         harnessRef.onEmit?.();
       },
       buildSiteArgs: () => [],
-      spawnPythonProcess: () => fakeProcess(script),
+      spawnPythonProcess: (args: string[]) => {
+        harnessRef.spawned.push(args);
+        return fakeProcess(script);
+      },
       streamTextChunks,
       streamLines,
     },
@@ -342,6 +348,40 @@ Deno.test({
       const result = await h.flow.syncExtras(VIDEO_URL);
       assertEquals(result.status, "unchanged");
       assertEquals(h.row.updates, []);
+    } finally {
+      h.cleanup();
+    }
+  },
+});
+
+Deno.test({
+  name: "download - one video of an X post is fetched through the post",
+  async fn() {
+    // Given to yt-dlp as it is, `<post>/video/3` fetches every video in the
+    // post. The post with --playlist-items fetches the third one only.
+    const post = "https://x.com/someone/status/2132038276970406214";
+    const h = await harness({
+      stdout: [postProcessLine("post #3 [m3].mp4")],
+      exitCode: 0,
+      onExit: () => {
+        Deno.writeTextFileSync(`${h.savePath}/post #3 [m3].mp4`, "video");
+      },
+    });
+
+    try {
+      await h.flow.resolveAndEnqueue([`${post}/video/3`], "None");
+      await terminalEvent(h);
+
+      assertEquals(h.spawned.length, 1);
+      const argv = h.spawned[0];
+      const items = argv.indexOf("--playlist-items");
+      assertEquals(argv.slice(items, items + 2), ["--playlist-items", "3"]);
+      assertEquals(argv.slice(-2), ["--", post]);
+      // Events still name the stored video, which is what the bot waits on.
+      assertEquals(
+        h.emitted.find((e) => e.event === "download-done")?.payload.url,
+        `${post}/video/3`,
+      );
     } finally {
       h.cleanup();
     }

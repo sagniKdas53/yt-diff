@@ -355,9 +355,11 @@ Deno.test("processStreamingVideoInformation - a nonsense position falls back to 
   }
 });
 
-Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores positions entirely", async () => {
-  // Everything there sits at the index the caller chose; it is not an ordered
-  // playlist and a reported position would be meaningless in it.
+Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores reported positions", async () => {
+  // Everything there is counted from the index the caller chose; it is not an
+  // ordered playlist and a reported position would be meaningless in it. A
+  // link that yields several entries (the videos of one X post) gets them
+  // one after another, in the order yt-dlp listed them.
   const reads = installReads();
   const { calls, restore } = install();
   try {
@@ -368,7 +370,7 @@ Deno.test("processStreamingVideoInformation - the None pseudo-playlist ignores p
       false,
     );
 
-    assertEquals(positionsWritten(calls), [99, 99]);
+    assertEquals(positionsWritten(calls), [99, 100]);
   } finally {
     restore();
     reads.restore();
@@ -470,6 +472,8 @@ Deno.test("ingest - each video of a multi-video X post gets its own row", async 
       "post #3",
       "post #4",
     ]);
+    // One mapping each, in post order, rather than four onto one row.
+    assertEquals(positionsWritten(calls), [133, 134, 135, 136]);
   } finally {
     restore();
     reads.restore();

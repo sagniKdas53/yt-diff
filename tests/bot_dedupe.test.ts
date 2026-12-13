@@ -43,6 +43,8 @@ function harness(
   video: VideoRecord | null,
   saveLocation: string,
   postVideos: VideoRecord[] = [],
+  /** Set when `video` is a whole post stored as one row (pre-split). */
+  collapsed = false,
 ): Harness {
   const calls: Harness["calls"] = { listing: [], enqueue: [], delivered: [] };
   // The per-video rows of a multi-video X post exist once it has been listed.
@@ -82,6 +84,8 @@ function harness(
       ),
     findVideosByVideoId: () => Promise.resolve([]),
     findXPostVideos: () => Promise.resolve(indexedPost()),
+    isCollapsedPostRow: (videoUrl) =>
+      Promise.resolve(collapsed && video?.videoUrl === videoUrl),
     listSubmissions: () => Promise.resolve([]),
     searchVideos: () => Promise.resolve([]),
     findPlaylistByUrl: () => Promise.resolve(null),
@@ -321,4 +325,33 @@ Deno.test("multi-video X post - one message lists every video and all are queued
     const settled = h.submissionUpdates.find((u) => u.status === "downloaded");
     assertEquals(settled?.canonicalUrl, `${post}/video/1`);
   });
+});
+
+Deno.test("multi-video X post - a row stored before the split is indexed again, not sent", async () => {
+  // What listing used to write: the whole post as one row, holding the last
+  // video, with that video's file on disk.
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos: VideoRecord[] = [1, 2, 3, 4].map((n) => ({
+    videoUrl: `${post}/video/${n}`,
+    videoId: `media-${n}`,
+    title: `post #${n}`,
+    downloadStatus: false,
+    fileName: null,
+    saveDirectory: "",
+    approximateSize: 1024,
+  }));
+  const collapsedRow: VideoRecord = {
+    ...downloadedVideo,
+    videoUrl: post,
+    title: "post #4",
+  };
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(collapsedRow, saveLocation, videos, true);
+    await h.handle(post);
+
+    assertEquals(h.calls.delivered, [], "the stale file must not be sent");
+    assertEquals(h.calls.listing, [post]);
+    assertEquals(h.calls.enqueue, videos.map((v) => v.videoUrl));
+    assert(h.sent.some((text) => text.startsWith("This post has 4 videos")));
+  }, true);
 });

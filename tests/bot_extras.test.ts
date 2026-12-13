@@ -101,6 +101,7 @@ function store(submission: { canonicalUrl: string | null } | null): BotStore {
       Promise.resolve(candidate === URL ? video : null),
     findVideosByVideoId: () => Promise.resolve([video]),
     findXPostVideos: () => Promise.resolve([]),
+    isCollapsedPostRow: () => Promise.resolve(false),
     listSubmissions: () => Promise.resolve([]),
     searchVideos: () => Promise.resolve([]),
     findPlaylistByUrl: () => Promise.resolve(null),
