@@ -331,3 +331,14 @@ The upgrade on the Pi, following this guide. All times are IST.
 - **Filing dry run:** 3,740 Unlisted videos considered. 535 go to playlists and
   251 to channels (26 new), 1,029 to Clips and 1,925 to Archive. 0 failed groups
   and 0 rows without facets.
+- **Filing applied:** the counts matched the dry run, and `video_filing` now
+  holds 3,740 rows. The 26 new channel groups brought playlists from 260 to 286,
+  and playlist mappings went from 49,748 to 50,103. The video count stayed at
+  48,243, and all 2,941 downloaded files are still on disk.
+- **Nightly filing:** `FILING_ENABLED=true` is in `envs/pi5.env`, and yt-diff
+  was recreated with `--no-deps`. It logged "Started filing job" for
+  `0 3 * * *`.
+- **Old cookie removed:** `secrets/cookie_secret.txt` and its backup copy were
+  deleted from the Pi. Nothing on the Pi referenced them after the switch.
+  `envs/pi5.env` in this repo now carries both changes, so the Pi's checkout is
+  clean after it pulls `master`.
