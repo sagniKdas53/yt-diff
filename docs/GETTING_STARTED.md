@@ -224,9 +224,7 @@ HOSTNAME=your.hostname.here
 HOST_SAVE_PATH=/path/to/your/video/storage
 DB_LOCATION=/path/to/postgres/data
 DB_BACKUP_LOCATION=/path/to/backup/dir
-HOST_COOKIES_FILE=/path/to/cookies.txt  # global fallback
-# HOST_X_COOKIES_FILE=/path/to/x_cookies.txt       # x.com only (optional)
-# HOST_YOUTUBE_COOKIES_FILE=/path/to/yt_cookies.txt # YouTube only (optional)
+HOST_COOKIES_FILE=/path/to/cookies.txt  # x.com cookies; mounted read-only as the x_cookies secret (a seed)
 
 # Database
 DB_USERNAME=ytdiff
@@ -329,6 +327,9 @@ Open `https://your.hostname/ytdiff` in your browser to access the UI.
 | `COOKIES_FILE`         | —                         | Path to Netscape-format cookies file (global fallback for all sites)                                        |
 | `X_COOKIES_FILE`       | —                         | Path to cookies file for x.com only (overrides `COOKIES_FILE`)                                              |
 | `YOUTUBE_COOKIES_FILE` | —                         | Path to cookies file for YouTube only (overrides `COOKIES_FILE`)                                            |
+| `X_COOKIES_SEED_FILE`  | —                         | Read-only seed copied over `X_COOKIES_FILE` when it changes (`YOUTUBE_COOKIES_SEED_FILE` likewise). The cookie files must be writable: yt-dlp only gets per-run copies, merged back on exit. See docs/YOUTUBE_AUTH_AND_SCRAPING.md |
+| `COOKIE_LEASE_DIR`     | `/run/ytdiff-leases`      | Where per-run cookie copies live (a tmpfs in compose)                                                       |
+| `COOKIE_LEASE_TTL_MINUTES` | `360`                 | Longest one yt-dlp run may hold cookies before it is stopped                                                |
 | `PROXY_STRING_FILE`    | —                         | Path to file containing HTTP proxy URL                                                                      |
 | `PROXY_STRING`         | —                         | Direct proxy URL (fallback). Applied only to `x.com`, `iwara.tv` and YouTube; every other site connects directly. |
 | `SLEEP`                | `3`                       | Seconds to wait before starting jobs on boot                                                                |

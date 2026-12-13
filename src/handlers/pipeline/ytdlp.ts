@@ -1,6 +1,12 @@
 import { config } from "../../config.ts";
 import { logger } from "../../logger.ts";
 import { appendUrlArg } from "../../utils/url.ts";
+import {
+  type CookieLeaseManager,
+  cookieLeases as defaultCookieLeases,
+  dumpsTraffic,
+  scrubStream,
+} from "../../credentials/index.ts";
 import type {
   ManagedProcess,
   SiteArgBuilder,
@@ -156,14 +162,38 @@ function renderCommand(args: string[]): string {
 export function createYtDlpLauncher(deps: {
   buildSiteArgs: SiteArgBuilder;
   spawnPythonProcess: SpawnPythonProcess;
+  /**
+   * Hands out throwaway cookie copies. Defaults to the process-wide manager,
+   * which is inert unless a cookie source is configured.
+   */
+  cookieLeases?: Pick<CookieLeaseManager, "acquire" | "scrub">;
 }) {
-  const { buildSiteArgs, spawnPythonProcess } = deps;
+  const {
+    buildSiteArgs,
+    spawnPythonProcess,
+    cookieLeases = defaultCookieLeases,
+  } = deps;
 
   return function launchYtDlp(
     { url, flags, options = [], reason, context = {} }: YtDlpLaunchSpec,
   ): { process: ManagedProcess; args: string[] } {
-    const args = appendUrlArg([...buildSiteArgs(url, config), ...flags], url);
+    // A lease is a copy of the site's cookies for this one process. yt-dlp's
+    // write-back lands on the copy, and the copy is merged back and wiped
+    // when the process exits (see src/credentials/cookie-leases.ts).
+    const lease = cookieLeases.acquire(url, { reason });
+    const cookieArgs = lease ? ["--cookies", lease.path] : [];
+    const args = appendUrlArg(
+      [...cookieArgs, ...buildSiteArgs(url, config), ...flags],
+      url,
+    );
     const fullArgs = options.length > 0 ? [...options, ...args] : args;
+
+    if (lease && dumpsTraffic(fullArgs)) {
+      void lease.release({ merge: false });
+      throw new Error(
+        "Refusing to dump raw traffic from a yt-dlp run that holds cookies",
+      );
+    }
 
     logger.debug(reason, {
       ...context,
@@ -171,7 +201,58 @@ export function createYtDlpLauncher(deps: {
       fullCommand: renderCommand(fullArgs),
     });
 
-    return { process: spawnPythonProcess(fullArgs), args: fullArgs };
+    if (!lease) {
+      return { process: spawnPythonProcess(fullArgs), args: fullArgs };
+    }
+
+    let spawned: ManagedProcess;
+    try {
+      spawned = spawnPythonProcess(fullArgs);
+    } catch (error) {
+      void lease.release({ merge: false });
+      throw error;
+    }
+    lease.attach(spawned);
+    return {
+      process: withScrubbedStderr(spawned, cookieLeases),
+      args: fullArgs,
+    };
+  };
+}
+
+/**
+ * The same process, with every stderr line passed through the cookie
+ * scrubber, so the download ring buffer, listing errors, DB rows, socket
+ * events and bot replies (all fed from stderr) never carry a cookie value.
+ */
+function withScrubbedStderr(
+  process: ManagedProcess,
+  leases: Pick<CookieLeaseManager, "scrub">,
+): ManagedProcess {
+  const stderr = scrubStream(process.stderr, (text) => leases.scrub(text));
+  // `killed` reports only kills made through this handle. A lease that
+  // expires kills the process directly, and that must read as a failure,
+  // not as a deliberate stop: the listing treats a killed process as
+  // finished and would mark a truncated playlist complete.
+  let killedHere = false;
+  return {
+    get pid() {
+      return process.pid;
+    },
+    get killed() {
+      return killedHere;
+    },
+    get stdout() {
+      return process.stdout;
+    },
+    stderr,
+    get status() {
+      return process.status;
+    },
+    kill: (signal?: Deno.Signal) => {
+      killedHere = true;
+      return process.kill(signal);
+    },
   };
 }
 

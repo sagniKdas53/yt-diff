@@ -259,33 +259,10 @@ async function sleep(seconds = Number(config.sleepTime)) {
 }
 // Site specific argument builders
 
+// Cookies are not here: X and YouTube get a throwaway copy per yt-dlp run from
+// the cookie lease manager in the launcher (src/credentials/cookie-leases.ts),
+// so the stored cookie file is never handed to yt-dlp to overwrite.
 const siteArgBuilders: SiteArgBuilder[] = [
-  // x.com
-  // Priority: X_COOKIES_FILE → COOKIES_FILE (global fallback)
-  (url, config) => {
-    if (isSiteXDotCom(url)) {
-      const cookiesFile = Deno.env.get("X_COOKIES_FILE") || config.cookiesFile;
-      if (cookiesFile && typeof cookiesFile === "string") {
-        logger.debug(`Using cookies file for x.com: ${cookiesFile}`);
-        return ["--cookies", cookiesFile];
-      }
-    }
-    return [];
-  },
-  // youtube.com — needed for private playlists (Watch Later, Liked Videos)
-  // that the YouTube Data API cannot access
-  // Priority: YOUTUBE_COOKIES_FILE → COOKIES_FILE (global fallback)
-  (url, config) => {
-    if (isSiteYouTube(url)) {
-      const cookiesFile = Deno.env.get("YOUTUBE_COOKIES_FILE") ||
-        config.cookiesFile;
-      if (cookiesFile && typeof cookiesFile === "string") {
-        logger.debug(`Using cookies file for YouTube: ${cookiesFile}`);
-        return ["--cookies", cookiesFile];
-      }
-    }
-    return [];
-  },
   // iwara.tv
   (url, config) => {
     if (isSiteIwaraDotTv(url)) {
