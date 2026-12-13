@@ -39,8 +39,14 @@ const liveCores: { unsubscribe: () => void }[] = [];
  * @param video - The row the store should report, or null for "not indexed"
  * @param saveLocation - Where hasFileOnDisk will look
  */
-function harness(video: VideoRecord | null, saveLocation: string): Harness {
+function harness(
+  video: VideoRecord | null,
+  saveLocation: string,
+  postVideos: VideoRecord[] = [],
+): Harness {
   const calls: Harness["calls"] = { listing: [], enqueue: [], delivered: [] };
+  // The per-video rows of a multi-video X post exist once it has been listed.
+  const indexedPost = () => (calls.listing.length > 0 ? postVideos : []);
   const submissionUpdates: Record<string, unknown>[] = [];
   const sent: string[] = [];
 
@@ -69,8 +75,13 @@ function harness(video: VideoRecord | null, saveLocation: string): Harness {
       return Promise.resolve();
     },
     findVideoByUrl: (videoUrl) =>
-      Promise.resolve(video && video.videoUrl === videoUrl ? video : null),
+      Promise.resolve(
+        video && video.videoUrl === videoUrl
+          ? video
+          : indexedPost().find((v) => v.videoUrl === videoUrl) ?? null,
+      ),
     findVideosByVideoId: () => Promise.resolve([]),
+    findXPostVideos: () => Promise.resolve(indexedPost()),
     listSubmissions: () => Promise.resolve([]),
     searchVideos: () => Promise.resolve([]),
     findPlaylistByUrl: () => Promise.resolve(null),
@@ -271,5 +282,26 @@ Deno.test("dedupe - the same URL twice in flight is rejected once", async () => 
 
     assertEquals(h.calls.enqueue.length, 1);
     assertEquals(h.sent.includes("That one is already in progress."), true);
+  });
+});
+
+Deno.test("multi-video X post - every video is queued, not just one", async () => {
+  // A four-video post used to be stored as one row and fetched once.
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos: VideoRecord[] = [1, 2, 3, 4].map((n) => ({
+    videoUrl: `${post}/video/${n}`,
+    videoId: `media-${n}`,
+    title: `post #${n}`,
+    downloadStatus: false,
+    fileName: null,
+    saveDirectory: "",
+    approximateSize: 1024,
+  }));
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(null, saveLocation, videos);
+    await h.handle(post);
+
+    assertEquals(h.calls.listing, [post]);
+    assertEquals(h.calls.enqueue, videos.map((v) => v.videoUrl));
   });
 });

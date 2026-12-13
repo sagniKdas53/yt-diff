@@ -206,3 +206,32 @@ Deno.test("launchYtDlp - the logged command carries no password", () => {
   assertStringIncludes(rendered, "127.0.0.1:3128");
   assertStringIncludes(rendered, "https://www.iwara.tv/profile/muta81/videos");
 });
+
+Deno.test("launchYtDlp - one video of an X post is fetched from the post with --playlist-items", () => {
+  const { launch } = recordingLauncher();
+  const { args } = launch({
+    url: "https://x.com/someone/status/2132038276970406214/video/3",
+    flags: ["-P", "home:/downloads"],
+    reason: "test",
+  });
+
+  assertEquals(args, [
+    "--playlist-items",
+    "3",
+    "-P",
+    "home:/downloads",
+    "--",
+    "https://x.com/someone/status/2132038276970406214",
+  ]);
+});
+
+Deno.test("launchYtDlp - a plain X post URL is passed through untouched", () => {
+  const { launch } = recordingLauncher();
+  const { args } = launch({
+    url: "https://x.com/someone/status/1",
+    flags: [],
+    reason: "test",
+  });
+
+  assertEquals(args, ["--", "https://x.com/someone/status/1"]);
+});

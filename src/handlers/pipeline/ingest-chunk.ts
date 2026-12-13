@@ -8,7 +8,11 @@ import {
   VideoMetadata,
 } from "../../db/models.ts";
 import { logger } from "../../logger.ts";
-import { hasEphemeralThumbnails, normalizeUrl } from "../../utils/url.ts";
+import {
+  hasEphemeralThumbnails,
+  normalizeUrl,
+  xMultiVideoEntryUrl,
+} from "../../utils/url.ts";
 import { truncateText } from "./process-manager.ts";
 import { deriveFacets } from "../filing/facets.ts";
 import type {
@@ -145,6 +149,22 @@ function positionOf(
 }
 
 /**
+ * The `videoUrl` primary key one `--dump-json` line is stored under.
+ *
+ * Normally yt-dlp's `webpage_url`, canonicalized. A multi-video X post is the
+ * exception: all its videos share the post's `webpage_url`, so each is keyed
+ * `<post>/video/<n>` instead (see `xMultiVideoEntryUrl`).
+ */
+export function itemVideoUrl(itemData: StreamedItemData): string {
+  const videoUrl = normalizeUrl(itemData.webpage_url || itemData.url || "");
+  return xMultiVideoEntryUrl(
+    videoUrl,
+    itemData.playlist_index,
+    itemData.playlist_count ?? itemData.n_entries,
+  ) ?? videoUrl;
+}
+
+/**
  * Turns one chunk of yt-dlp JSON lines into database rows.
  *
  * Parse, diff against what is already on record, and hand the writes to
@@ -189,8 +209,7 @@ export async function processStreamingVideoInformation(
         // This ensures that yt-dlp's webpage_url and a user-pasted URL with
         // a trailing slug (e.g. iwara) or noise params (e.g. YouTube list=)
         // both resolve to the same videoUrl primary key.
-        const rawUrl = itemData.webpage_url || itemData.url || "";
-        const videoUrl = normalizeUrl(rawUrl);
+        const videoUrl = itemVideoUrl(itemData);
         const onlineThumbnail = hasEphemeralThumbnails(videoUrl)
           ? null
           : (itemData.thumbnail || null);

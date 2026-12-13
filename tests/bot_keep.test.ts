@@ -105,6 +105,7 @@ function harness(options: Options = {}): Harness {
     },
     findVideoByUrl: () => Promise.resolve(video),
     findVideosByVideoId: () => Promise.resolve([video]),
+    findXPostVideos: () => Promise.resolve([]),
     listSubmissions: () => Promise.resolve([]),
     searchVideos: () => Promise.resolve([]),
     findPlaylistByUrl: () => Promise.resolve(null),

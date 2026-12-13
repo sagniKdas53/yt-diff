@@ -126,6 +126,11 @@ export interface BotStore {
   updateSubmission(id: string, fields: Record<string, unknown>): Promise<void>;
   findVideoByUrl(videoUrl: string): Promise<VideoRecord | null>;
   findVideosByVideoId(videoId: string): Promise<VideoRecord[]>;
+  /**
+   * The per-video rows of a multi-video X post (`…/status/<id>/video/<n>`),
+   * in video order.
+   */
+  findXPostVideos(statusId: string): Promise<VideoRecord[]>;
   listSubmissions(chatId: string, limit: number): Promise<SubmissionRecord[]>;
   /** Free-text search over indexed videos, by title or URL. */
   searchVideos(query: string, limit: number): Promise<VideoRecord[]>;
@@ -316,6 +321,19 @@ export function createSequelizeBotStore(): BotStore {
         limit: 25,
       });
       return rows.map(toVideoRecord);
+    },
+
+    async findXPostVideos(statusId) {
+      if (!/^\d+$/.test(statusId)) return [];
+      const rows = await VideoMetadata.findAll({
+        where: { videoUrl: { [Op.like]: `%/status/${statusId}/video/%` } },
+        limit: 25,
+      });
+      const videoNumber = (url: string) =>
+        Number(url.match(/\/video\/(\d+)$/)?.[1] ?? Infinity);
+      return rows.map(toVideoRecord).sort((a, b) =>
+        videoNumber(a.videoUrl) - videoNumber(b.videoUrl)
+      );
     },
 
     async searchVideos(query, limit) {

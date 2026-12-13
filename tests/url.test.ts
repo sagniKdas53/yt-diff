@@ -9,7 +9,10 @@ import {
   isSiteXDotCom,
   isSiteYouTube,
   normalizeUrl,
+  splitXVideoIndex,
   toHttpUrl,
+  xMultiVideoEntryUrl,
+  xPostIdWithoutIndex,
 } from "../src/utils/url.ts";
 
 Deno.test("url - isHttpUrl accepts only http and https", () => {
@@ -418,4 +421,56 @@ Deno.test("url - canonicalizePlaylistUrl shares the generic steps", () => {
     "https://x.com/someone/media",
   );
   assertEquals(canonicalizePlaylistUrl("notaurl"), "notaurl");
+});
+
+Deno.test("url - xMultiVideoEntryUrl names each video of a multi-video post", () => {
+  const post = "https://x.com/someone/status/123?a=share";
+  assertEquals(
+    xMultiVideoEntryUrl(post, 2, 4),
+    "https://x.com/someone/status/123/video/2",
+  );
+  // Re-listing a per-video URL lands on the same key.
+  assertEquals(
+    xMultiVideoEntryUrl("https://x.com/someone/status/123/video/2", 2, 4),
+    "https://x.com/someone/status/123/video/2",
+  );
+  // Single-video posts, other sites and missing positions are left alone.
+  assertEquals(xMultiVideoEntryUrl(post, 1, 1), null);
+  assertEquals(xMultiVideoEntryUrl(post, undefined, 4), null);
+  assertEquals(xMultiVideoEntryUrl("https://iwara.tv/video/1", 2, 4), null);
+});
+
+Deno.test("url - splitXVideoIndex undoes xMultiVideoEntryUrl", () => {
+  assertEquals(
+    splitXVideoIndex("https://x.com/someone/status/123/video/3"),
+    { url: "https://x.com/someone/status/123", index: 3 },
+  );
+  assertEquals(splitXVideoIndex("https://x.com/someone/status/123"), null);
+  assertEquals(
+    splitXVideoIndex("https://x.com/someone/status/123/photo/1"),
+    null,
+  );
+  assertEquals(
+    splitXVideoIndex("https://example.com/a/status/1/video/2"),
+    null,
+  );
+});
+
+Deno.test("url - xPostIdWithoutIndex only answers for a whole post", () => {
+  assertEquals(
+    xPostIdWithoutIndex("https://x.com/someone/status/123?a=b"),
+    "123",
+  );
+  assertEquals(
+    xPostIdWithoutIndex("https://twitter.com/someone/status/123"),
+    "123",
+  );
+  assertEquals(
+    xPostIdWithoutIndex("https://x.com/someone/status/123/video/2"),
+    null,
+  );
+  assertEquals(
+    xPostIdWithoutIndex("https://example.com/someone/status/123"),
+    null,
+  );
 });

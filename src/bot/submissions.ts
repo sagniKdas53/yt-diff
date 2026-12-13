@@ -5,6 +5,7 @@ import {
   hasFileOnDisk,
   queuePositionFor,
   resolveIndexedVideo,
+  resolvePostVideos,
 } from "./deliver.ts";
 import { editAck, fail, reply, settle } from "./replies.ts";
 import { formatBytes } from "./deliver.ts";
@@ -164,6 +165,15 @@ export async function handleSubmission(
         status: "downloaded",
         deliveryMode: "none",
       });
+      await fanOutPostVideos(
+        rt,
+        adapter,
+        message,
+        mode,
+        canonicalUrl,
+        known,
+        resume,
+      );
       return;
     }
     entry.ack = await reply(
@@ -177,6 +187,15 @@ export async function handleSubmission(
       status: "downloading",
     });
     await deliverVideo(rt, entry, canonicalUrl, known, false);
+    await fanOutPostVideos(
+      rt,
+      adapter,
+      message,
+      mode,
+      canonicalUrl,
+      known,
+      resume,
+    );
     return;
   }
 
@@ -190,6 +209,15 @@ export async function handleSubmission(
     });
     entry.estimatedSize = known.approximateSize;
     await enqueue(rt, entry, canonicalUrl, known.videoUrl);
+    await fanOutPostVideos(
+      rt,
+      adapter,
+      message,
+      mode,
+      canonicalUrl,
+      known,
+      resume,
+    );
     return;
   }
 
@@ -278,6 +306,41 @@ export async function handleSubmission(
   });
   entry.estimatedSize = indexed.approximateSize;
   await enqueue(rt, entry, canonicalUrl, indexed.videoUrl);
+  await fanOutPostVideos(
+    rt,
+    adapter,
+    message,
+    mode,
+    canonicalUrl,
+    indexed,
+    resume,
+  );
+}
+
+/**
+ * Submits the other videos of a multi-video X post, one submission each.
+ *
+ * The post URL resolves to its first video and the submission that asked for
+ * it carries on with that one; every other video becomes a submission of its
+ * own, under its `…/video/<n>` URL, so it gets its own ack, download and
+ * delivery exactly as if the user had sent that link. Skipped on a replay:
+ * those submissions were opened before the restart and replay themselves.
+ */
+async function fanOutPostVideos(
+  rt: BotRuntime,
+  adapter: BotAdapter,
+  message: IncomingMessage,
+  mode: DeliveryMode,
+  canonicalUrl: string,
+  primary: { videoUrl: string },
+  resume: { submissionId: string } | undefined,
+) {
+  if (resume) return;
+  const videos = await resolvePostVideos(rt, canonicalUrl);
+  for (const video of videos) {
+    if (video.videoUrl === primary.videoUrl) continue;
+    await handleSubmission(rt, adapter, message, video.videoUrl, mode);
+  }
 }
 
 export async function enqueue(
