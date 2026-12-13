@@ -48,6 +48,14 @@ function harness(
   postVideos: VideoRecord[] = [],
   /** Set when `video` is a whole post stored as one row (pre-split). */
   collapsed = false,
+  options: {
+    /** Runs inside resolveAndEnqueue, before it answers. */
+    onEnqueue?: (events: ReturnType<typeof createEventBus>) => void;
+    /** Videos resolveAndEnqueue reports as paused rather than queued. */
+    paused?: string[];
+    /** How long each edit takes, by the order edits were made. */
+    editDelayMs?: (index: number) => number;
+  } = {},
 ): Harness {
   const calls: Harness["calls"] = { listing: [], enqueue: [], delivered: [] };
   // The per-video rows of a multi-video X post exist once it has been listed.
@@ -55,6 +63,7 @@ function harness(
   const submissionUpdates: Record<string, unknown>[] = [];
   const sent: string[] = [];
   const edits: string[] = [];
+  let editsStarted = 0;
   const events = createEventBus();
 
   const ref: MessageRef = {
@@ -71,9 +80,12 @@ function harness(
       sent.push(text);
       return Promise.resolve(ref);
     },
-    editText: (_ref, text) => {
+    editText: async (_ref, text) => {
+      const delay = options.editDelayMs?.(editsStarted++) ?? 0;
+      if (delay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
       edits.push(text);
-      return Promise.resolve();
     },
     sendFile: () => Promise.resolve(ref),
   };
@@ -131,9 +143,15 @@ function harness(
     },
     resolveAndEnqueue: (urls) => {
       calls.enqueue.push(...urls);
+      options.onEnqueue?.(events);
+      const paused = options.paused ?? [];
       return Promise.resolve({
-        items: urls.map((url, index) => ({ url, queuePosition: index + 1 })),
+        items: urls.filter((url) => !paused.includes(url)).map((
+          url,
+          index,
+        ) => ({ url, queuePosition: index + 1 })),
         notIndexed: [],
+        paused: urls.filter((url) => paused.includes(url)),
       });
     },
     getQueueSnapshot: () => [],
@@ -475,7 +493,7 @@ Deno.test("multi-video X post - a failed download is shown on the list with its 
     assertStringIncludes(final, "3. ✅ post #3");
     assertStringIncludes(
       final,
-      "2 of 3 on the server, 1 failed. Send the post again to retry the 1 missing.",
+      "2 of 3 on the server, 1 failed. Send the post again to retry the 1 failed.",
     );
   });
 });
@@ -507,3 +525,81 @@ Deno.test(
     }, true);
   },
 );
+
+const listEdits = (h: Harness) =>
+  h.edits.filter((text) => text.startsWith("This post has"));
+
+Deno.test("multi-video X post - a slow earlier edit cannot overwrite the final one", async () => {
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos = postVideos(post, 2);
+  await withSaveDir(async (saveLocation) => {
+    // The first edit takes longer than the second; unserialised, the
+    // "still downloading" text would land last.
+    const h = harness(null, saveLocation, videos, false, {
+      editDelayMs: (index) => (index === 1 ? 30 : 0),
+    });
+    await h.handle(post);
+    h.events.emit("download-done", {
+      url: videos[0].videoUrl,
+      saveDirectory: "",
+    });
+    // The first edit is now in flight and slow.
+    await flush();
+    h.events.emit("download-done", {
+      url: videos[1].videoUrl,
+      saveDirectory: "",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assertStringIncludes(listEdits(h).at(-1)!, "All 2 are on the server");
+  });
+});
+
+Deno.test("multi-video X post - a download that finishes while queueing is not lost", async () => {
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos = postVideos(post, 2);
+  await withSaveDir(async (saveLocation) => {
+    // Already running when the post came in: it finishes while
+    // resolveAndEnqueue is still looking rows up.
+    const h = harness(null, saveLocation, videos, false, {
+      onEnqueue: (events) =>
+        events.emit("download-done", {
+          url: videos[0].videoUrl,
+          saveDirectory: "",
+        }),
+    });
+    await h.handle(post);
+    await flush();
+    const sent = h.sent.find((text) => text.startsWith("This post has"))!;
+    assertStringIncludes(sent, "1. ✅ post #1");
+    assertStringIncludes(sent, "2. ⏳ post #2");
+
+    h.events.emit("download-done", {
+      url: videos[1].videoUrl,
+      saveDirectory: "",
+    });
+    await flush();
+    assertStringIncludes(listEdits(h).at(-1)!, "All 2 are on the server");
+  });
+});
+
+Deno.test("multi-video X post - a paused video is shown as paused straight away", async () => {
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos = postVideos(post, 2);
+  videos[0] = { ...videos[0], downloadStatus: true, fileName: "video.mp4" };
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(null, saveLocation, videos, false, {
+      paused: [videos[1].videoUrl],
+    });
+    await h.handle(post);
+    const sent = h.sent.find((text) => text.startsWith("This post has"))!;
+    assertStringIncludes(
+      sent,
+      "2. ⏸ post #2\nPaused in the download queue; resume it there.",
+    );
+    assertStringIncludes(
+      sent,
+      "1 of 2 on the server, 1 paused. Resume the paused in the download queue.",
+    );
+    assert(!sent.includes("Downloading"), "nothing is downloading");
+  }, true);
+});

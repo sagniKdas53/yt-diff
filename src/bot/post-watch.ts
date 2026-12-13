@@ -10,7 +10,8 @@ import type { BotAdapter, DeliveryTarget, MessageRef } from "./types.ts";
  * - "queued"    a download was queued for it and has not finished
  * - "done"      that download finished
  * - "failed"    that download failed; `error` says why
- * - "paused"    a download of it is paused in the drawer, so none was queued
+ * - "paused"    a download of it is paused in the drawer, so none was queued;
+ *               it is not waited on, but a resume that finishes still counts
  */
 export type PostVideoState =
   | "on-server"
@@ -46,6 +47,10 @@ export interface PostWatch {
   /** Text of the last send or edit, so an unchanged edit is not sent. */
   lastText: string;
   timer: ReturnType<typeof setTimeout> | null;
+  /** Set once tracking gave up; the message then says so. */
+  stopped: boolean;
+  /** The edit in flight, so the next one waits its turn. */
+  editing: Promise<void>;
 }
 
 /**
@@ -89,10 +94,12 @@ export function renderPostList(
   queueNote: string,
   stoppedTracking = false,
 ): string {
-  const progressed = videos.some((video) =>
-    video.state === "done" || video.state === "failed"
-  );
-  const marked = progressed || stoppedTracking;
+  // Anything past "on the server" or "queued" is news the plain list can't
+  // carry: a finish, a failure, or a pause that no download will ever end.
+  const marked = stoppedTracking ||
+    videos.some((video) =>
+      video.state !== "on-server" && video.state !== "queued"
+    );
 
   const lines = videos.map((video, index) => {
     const head = `${index + 1}. ${marked ? `${MARK[video.state]} ` : ""}${
@@ -111,31 +118,41 @@ export function renderPostList(
   const total = videos.length;
   const onServer = videos.filter(isOnServer).length;
   const failed = videos.filter((video) => video.state === "failed").length;
+  const paused = videos.filter((video) => video.state === "paused").length;
   const waiting = videos.filter((video) => !isSettled(video)).length;
+  const tally = (soFar: boolean) =>
+    `${onServer} of ${total} on the server${soFar ? " so far" : ""}` +
+    `${failed > 0 ? `, ${failed} failed` : ""}` +
+    `${paused > 0 ? `, ${paused} paused` : ""}`;
 
   let footer = queueNote;
   if (stoppedTracking) {
-    footer = `\n\n${onServer} of ${total} on the server` +
-      `${failed > 0 ? `, ${failed} failed` : ""}. Stopped tracking ` +
-      `the ${waiting} still downloading after ${
+    footer = `\n\n${tally(false)}. Stopped tracking the ${waiting} still ` +
+      `downloading after ${
         POST_WATCH_MS / 3_600_000
       } hours; send the post again to check on them.`;
-  } else if (progressed && waiting > 0) {
-    footer = `\n\n${onServer} of ${total} on the server so far` +
-      `${failed > 0 ? `, ${failed} failed` : ""}; ` +
-      `${waiting} still downloading.`;
-  } else if (progressed && failed === 0 && onServer === total) {
+  } else if (marked && waiting > 0) {
+    footer = `\n\n${tally(true)}; ${waiting} still downloading.`;
+  } else if (marked && onServer === total) {
     footer = `\n\nAll ${total} are on the server; every link plays now.`;
-  } else if (progressed) {
-    footer = `\n\n${onServer} of ${total} on the server` +
-      `${failed > 0 ? `, ${failed} failed` : ""}. ` +
-      `Send the post again to retry the ${total - onServer} missing.`;
+  } else if (marked) {
+    footer = `\n\n${tally(false)}.` +
+      `${
+        failed > 0 ? ` Send the post again to retry the ${failed} failed.` : ""
+      }` +
+      `${paused > 0 ? " Resume the paused in the download queue." : ""}`;
   }
 
   return `This post has ${total} videos:\n\n${lines.join("\n\n")}${footer}`;
 }
 
-/** Starts tracking a post's queued downloads. Nothing is sent yet. */
+/**
+ * Starts tracking a post's queued downloads. Nothing is sent yet.
+ *
+ * Called before the downloads are queued: one already running can finish
+ * while that call is still looking rows up, and its event has to find the
+ * watch. `reconcilePost` then marks what the queue turned away.
+ */
 export function watchPost(
   rt: BotRuntime,
   watch: PostWatch,
@@ -155,11 +172,36 @@ export function watchPost(
   watch.timer = setTimeout(() => {
     watch.timer = null;
     unwatch(rt, watch);
-    void editPostList(
-      watch,
-      renderPostList(watch.videos, watch.queueNote, true),
-    );
+    watch.stopped = true;
+    void editPostList(watch);
   }, POST_WATCH_MS);
+}
+
+/**
+ * Applies what queueing the downloads reported, to the videos that are still
+ * waiting. A video whose download already finished or failed in the meantime
+ * keeps that outcome.
+ */
+export function reconcilePost(
+  rt: BotRuntime,
+  watch: PostWatch,
+  outcome: (video: PostVideo) => Pick<PostVideo, "state" | "error"> | null,
+): void {
+  for (const video of watch.videos) {
+    if (video.state !== "queued") continue;
+    const next = outcome(video);
+    if (!next) continue;
+    video.state = next.state;
+    video.error = next.error;
+    // A paused one stays tracked: resumed, it can still finish while the
+    // others download. A failed one has nothing left to report.
+    if (next.state === "failed") {
+      dropVideo(rt, watch, video.videoUrl);
+    }
+  }
+  if (watch.videos.every(isSettled)) {
+    unwatch(rt, watch);
+  }
 }
 
 /**
@@ -181,7 +223,7 @@ export async function attachPostMessage(
     unwatch(rt, watch);
     return;
   }
-  await editPostList(watch, renderPostList(watch.videos, watch.queueNote));
+  await editPostList(watch);
 }
 
 /**
@@ -202,11 +244,14 @@ export async function onPostVideoSettled(
   }
   rt.postWatches.delete(videoUrl);
 
+  const edits: Promise<void>[] = [];
   for (const watch of watches) {
     for (const video of watch.videos) {
-      if (video.videoUrl !== videoUrl || video.state !== "queued") continue;
+      if (video.videoUrl !== videoUrl) continue;
+      if (video.state !== "queued" && video.state !== "paused") continue;
       if (outcome.ok) {
         video.state = "done";
+        video.error = undefined;
       } else {
         video.state = "failed";
         video.error = outcome.error;
@@ -217,9 +262,10 @@ export async function onPostVideoSettled(
     }
     // Not sent yet: attachPostMessage writes the latest state once it is.
     if (watch.ref) {
-      await editPostList(watch, renderPostList(watch.videos, watch.queueNote));
+      edits.push(editPostList(watch));
     }
   }
+  await Promise.all(edits);
 }
 
 /** Drops every watch, for shutdown. Nothing is edited. */
@@ -235,34 +281,51 @@ export function clearPostWatches(rt: BotRuntime): void {
   rt.postWatches.clear();
 }
 
+function dropVideo(rt: BotRuntime, watch: PostWatch, videoUrl: string): void {
+  const watches = rt.postWatches.get(videoUrl);
+  if (!watches) return;
+  watches.delete(watch);
+  if (watches.size === 0) {
+    rt.postWatches.delete(videoUrl);
+  }
+}
+
 function unwatch(rt: BotRuntime, watch: PostWatch): void {
   if (watch.timer !== null) {
     clearTimeout(watch.timer);
     watch.timer = null;
   }
   for (const video of watch.videos) {
-    const watches = rt.postWatches.get(video.videoUrl);
-    if (!watches) continue;
-    watches.delete(watch);
-    if (watches.size === 0) {
-      rt.postWatches.delete(video.videoUrl);
-    }
+    dropVideo(rt, watch, video.videoUrl);
   }
 }
 
-async function editPostList(watch: PostWatch, rawText: string): Promise<void> {
-  const text = clip(rawText);
-  if (!watch.ref || text === watch.lastText) {
-    return;
-  }
-  watch.lastText = text;
-  try {
-    await watch.adapter.editText(watch.ref, text);
-  } catch (error) {
-    // Best effort, like every other edit: the downloads themselves are fine.
-    logger.debug("Bot failed to update a post's video list", {
-      chatId: watch.target.chatId,
-      error: error instanceof Error ? error.message : "Unknown error",
-    });
-  }
+/**
+ * Writes the watch's current state into its message.
+ *
+ * Edits to one message run one at a time, and each renders the state as it
+ * is when its turn comes. Two downloads finishing together would otherwise
+ * race two requests to Telegram, and an older "still downloading" edit
+ * landing last would overwrite the final one for good.
+ */
+function editPostList(watch: PostWatch): Promise<void> {
+  watch.editing = watch.editing.then(async () => {
+    const text = clip(
+      renderPostList(watch.videos, watch.queueNote, watch.stopped),
+    );
+    if (!watch.ref || text === watch.lastText) {
+      return;
+    }
+    watch.lastText = text;
+    try {
+      await watch.adapter.editText(watch.ref, text);
+    } catch (error) {
+      // Best effort, like every other edit: the downloads themselves are fine.
+      logger.debug("Bot failed to update a post's video list", {
+        chatId: watch.target.chatId,
+        error: error instanceof Error ? error.message : "Unknown error",
+      });
+    }
+  });
+  return watch.editing;
 }

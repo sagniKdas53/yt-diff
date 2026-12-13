@@ -13,6 +13,7 @@ import {
   attachPostMessage,
   type PostVideo,
   type PostWatch,
+  reconcilePost,
   renderPostList,
   watchPost,
 } from "./post-watch.ts";
@@ -340,7 +341,21 @@ async function answerWithPostVideos(
   }
   const missing = listed.filter((video) => video.state === "queued");
 
-  let queueNote = "";
+  // Tracked before anything is queued (see watchPost), and before the list
+  // goes out: attachPostMessage writes in whatever finished meanwhile.
+  const watch: PostWatch = {
+    adapter: entry.adapter,
+    target: entry.target,
+    ref: null,
+    videos: listed,
+    queueNote: "",
+    lastText: "",
+    timer: null,
+    stopped: false,
+    editing: Promise.resolve(),
+  };
+  watchPost(rt, watch);
+
   if (missing.length > 0) {
     try {
       const enqueued = await rt.deps.resolveAndEnqueue(
@@ -349,44 +364,37 @@ async function answerWithPostVideos(
       );
       const queued = new Set(enqueued.items.map((item) => item.url));
       const paused = new Set(enqueued.paused ?? []);
-      for (const video of missing) {
-        if (paused.has(video.videoUrl)) {
-          video.state = "paused";
-        } else if (!queued.has(video.videoUrl)) {
-          // resolveAndEnqueue stops at the first video it cannot find, so
-          // nothing past it was queued either.
-          video.state = "failed";
-          video.error = enqueued.notIndexed.includes(video.videoUrl)
-            ? "not indexed"
-            : "not queued";
-        }
-      }
-      queueNote = missing.length === videos.length
+      reconcilePost(
+        rt,
+        watch,
+        (video) =>
+          paused.has(video.videoUrl)
+            ? { state: "paused" }
+            : queued.has(video.videoUrl)
+            ? null
+            // resolveAndEnqueue stops at the first video it cannot find, so
+            // nothing past it was queued either.
+            : {
+              state: "failed",
+              error: enqueued.notIndexed.includes(video.videoUrl)
+                ? "not indexed"
+                : "not queued",
+            },
+      );
+      watch.queueNote = missing.length === videos.length
         ? "\n\nDownloading them to the server now; each link plays once its download finishes. This message updates as they finish."
         : `\n\nDownloading the ${missing.length} not on the server yet; each link plays once its download finishes. This message updates as they finish.`;
     } catch (error) {
       const reason = error instanceof Error ? error.message : "unknown error";
-      for (const video of missing) {
-        video.state = "failed";
-        video.error = `couldn't queue it: ${reason}`;
-      }
-      queueNote = `\n\nCouldn't queue the downloads: ${reason}`;
+      reconcilePost(rt, watch, () => ({
+        state: "failed",
+        error: `couldn't queue it: ${reason}`,
+      }));
+      watch.queueNote = `\n\nCouldn't queue the downloads: ${reason}`;
     }
   }
 
-  // Tracked before the list goes out: a download can finish while it is
-  // still being sent, and attachPostMessage writes that in once it lands.
-  const watch: PostWatch = {
-    adapter: entry.adapter,
-    target: entry.target,
-    ref: null,
-    videos: listed,
-    queueNote,
-    lastText: "",
-    timer: null,
-  };
-  watchPost(rt, watch);
-  const text = renderPostList(listed, queueNote);
+  const text = renderPostList(listed, watch.queueNote);
 
   await settle(rt, entry, canonicalUrl, {
     canonicalUrl: videos[0].videoUrl,
