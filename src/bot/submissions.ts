@@ -1,6 +1,7 @@
 import { NO_MONITORING } from "./commands.ts";
 import { runPlaylistIndex } from "./indexing.ts";
 import {
+  buildPlayerLink,
   deliverVideo,
   hasFileOnDisk,
   queuePositionFor,
@@ -148,6 +149,12 @@ export async function handleSubmission(
     return;
   }
 
+  // A multi-video post answers with a list of its videos, whatever tier it
+  // would otherwise land in.
+  if (await answerWithPostVideos(rt, entry, canonicalUrl)) {
+    return;
+  }
+
   // Tier 1: already downloaded and the file is still on disk. No listing, no
   // download, no yt-dlp process — and downloadedByBot stays false so the
   // reaper never touches a file the bot did not fetch.
@@ -165,15 +172,6 @@ export async function handleSubmission(
         status: "downloaded",
         deliveryMode: "none",
       });
-      await fanOutPostVideos(
-        rt,
-        adapter,
-        message,
-        mode,
-        canonicalUrl,
-        known,
-        resume,
-      );
       return;
     }
     entry.ack = await reply(
@@ -187,15 +185,6 @@ export async function handleSubmission(
       status: "downloading",
     });
     await deliverVideo(rt, entry, canonicalUrl, known, false);
-    await fanOutPostVideos(
-      rt,
-      adapter,
-      message,
-      mode,
-      canonicalUrl,
-      known,
-      resume,
-    );
     return;
   }
 
@@ -209,15 +198,6 @@ export async function handleSubmission(
     });
     entry.estimatedSize = known.approximateSize;
     await enqueue(rt, entry, canonicalUrl, known.videoUrl);
-    await fanOutPostVideos(
-      rt,
-      adapter,
-      message,
-      mode,
-      canonicalUrl,
-      known,
-      resume,
-    );
     return;
   }
 
@@ -287,6 +267,10 @@ export async function handleSubmission(
     return;
   }
 
+  if (await answerWithPostVideos(rt, entry, canonicalUrl)) {
+    return;
+  }
+
   // Re-resolve: listing stores yt-dlp's webpage_url, which may differ from
   // the URL we canonicalised.
   const indexed = await resolveIndexedVideo(rt, canonicalUrl);
@@ -306,41 +290,76 @@ export async function handleSubmission(
   });
   entry.estimatedSize = indexed.approximateSize;
   await enqueue(rt, entry, canonicalUrl, indexed.videoUrl);
-  await fanOutPostVideos(
-    rt,
-    adapter,
-    message,
-    mode,
-    canonicalUrl,
-    indexed,
-    resume,
-  );
 }
 
 /**
- * Submits the other videos of a multi-video X post, one submission each.
+ * Answers a multi-video X post with one message listing its videos.
  *
- * The post URL resolves to its first video and the submission that asked for
- * it carries on with that one; every other video becomes a submission of its
- * own, under its `…/video/<n>` URL, so it gets its own ack, download and
- * delivery exactly as if the user had sent that link. Skipped on a replay:
- * those submissions were opened before the restart and replay themselves.
+ * Sending one file would be arbitrary (it used to be the last video, the only
+ * one the row kept), and an upload per video for one link is noise. Instead
+ * every video not already on the server is queued for download there, and the
+ * chat gets a single message with each video's title and player link. The
+ * submission is settled as stored on the server, like /download, so the
+ * reaper leaves the files alone.
+ *
+ * Returns false, doing nothing, for anything but a post with 2+ videos.
  */
-async function fanOutPostVideos(
+async function answerWithPostVideos(
   rt: BotRuntime,
-  adapter: BotAdapter,
-  message: IncomingMessage,
-  mode: DeliveryMode,
+  entry: PendingSubmission,
   canonicalUrl: string,
-  primary: { videoUrl: string },
-  resume: { submissionId: string } | undefined,
-) {
-  if (resume) return;
+): Promise<boolean> {
   const videos = await resolvePostVideos(rt, canonicalUrl);
-  for (const video of videos) {
-    if (video.videoUrl === primary.videoUrl) continue;
-    await handleSubmission(rt, adapter, message, video.videoUrl, mode);
+  if (videos.length < 2) {
+    return false;
   }
+
+  const missing: string[] = [];
+  for (const video of videos) {
+    if (!(await hasFileOnDisk(rt, video))) {
+      missing.push(video.videoUrl);
+    }
+  }
+  let queueNote = "";
+  if (missing.length > 0) {
+    try {
+      await rt.deps.resolveAndEnqueue(missing, "None");
+      queueNote = missing.length === videos.length
+        ? "\n\nDownloading them to the server now; each link plays once its download finishes."
+        : `\n\nDownloading the ${missing.length} not on the server yet; each link plays once its download finishes.`;
+    } catch (error) {
+      queueNote = `\n\nCouldn't queue the downloads: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`;
+    }
+  }
+
+  const lines: string[] = [];
+  for (const [index, video] of videos.entries()) {
+    const link = await buildPlayerLink(rt, video.videoUrl);
+    lines.push(`${index + 1}. ${video.title || video.videoUrl}\n${link}`);
+  }
+  const text = `This post has ${videos.length} videos:\n\n${
+    lines.join("\n\n")
+  }${queueNote}`;
+
+  await settle(rt, entry, canonicalUrl, {
+    canonicalUrl: videos[0].videoUrl,
+    status: "downloaded",
+    deliveryMode: "none",
+    retention: "persistent",
+    expiresAt: null,
+  });
+  const sent = await reply(entry.adapter, entry.target, text, {
+    notify: true,
+  });
+  if (entry.ack) {
+    await editAck(
+      entry,
+      sent ? `${videos.length} videos in that post: list below.` : text,
+    );
+  }
+  return true;
 }
 
 export async function enqueue(

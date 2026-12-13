@@ -1,4 +1,4 @@
-import { assertEquals } from "std/assert/mod.ts";
+import { assert, assertEquals, assertStringIncludes } from "std/assert/mod.ts";
 import { createBotCore } from "../src/bot/core.ts";
 import type { BotStore, VideoRecord } from "../src/bot/store.ts";
 import type {
@@ -110,13 +110,15 @@ function harness(
         return Promise.resolve({ mode: "upload" as const });
       },
       buildSignedUrl: () => "https://example.test/f",
+      buildPlayerUrl: (videoUrl: string) =>
+        `https://example.test/watch?v=${videoUrl}`,
     } as unknown as Parameters<typeof createBotCore>[0]["delivery"],
     listItemsConcurrently: (items) => {
       calls.listing.push(items[0].url);
       return Promise.resolve([{ url: items[0].url, status: "completed" }]);
     },
     resolveAndEnqueue: (urls) => {
-      calls.enqueue.push(urls[0]);
+      calls.enqueue.push(...urls);
       return Promise.resolve({
         items: [{ url: urls[0], queuePosition: 1 }],
         notIndexed: [],
@@ -285,8 +287,9 @@ Deno.test("dedupe - the same URL twice in flight is rejected once", async () => 
   });
 });
 
-Deno.test("multi-video X post - every video is queued, not just one", async () => {
-  // A four-video post used to be stored as one row and fetched once.
+Deno.test("multi-video X post - one message lists every video and all are queued", async () => {
+  // A four-video post used to be stored as one row and fetched once; the bot
+  // then sent that one file. Now it answers with the list instead.
   const post = "https://x.com/someone/status/2132038276970406214";
   const videos: VideoRecord[] = [1, 2, 3, 4].map((n) => ({
     videoUrl: `${post}/video/${n}`,
@@ -303,5 +306,19 @@ Deno.test("multi-video X post - every video is queued, not just one", async () =
 
     assertEquals(h.calls.listing, [post]);
     assertEquals(h.calls.enqueue, videos.map((v) => v.videoUrl));
+    assertEquals(h.calls.delivered, []);
+    const list = h.sent.find((text) =>
+      text.startsWith("This post has 4 videos")
+    );
+    assert(list !== undefined, "the bot must send the list");
+    for (const video of videos) {
+      assertStringIncludes(
+        list,
+        `https://example.test/watch?v=${video.videoUrl}`,
+      );
+      assertStringIncludes(list, video.title);
+    }
+    const settled = h.submissionUpdates.find((u) => u.status === "downloaded");
+    assertEquals(settled?.canonicalUrl, `${post}/video/1`);
   });
 });

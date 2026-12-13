@@ -162,7 +162,7 @@ export function queuePositionFor(
  * page it sits on is a much smaller loss than marking that upload as failed
  * and telling the user to send it again.
  */
-async function buildPlayerLink(
+export async function buildPlayerLink(
   rt: BotRuntime,
   videoUrl: string,
 ): Promise<string> {
