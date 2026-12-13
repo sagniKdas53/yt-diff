@@ -7,6 +7,7 @@ import type {
   SyncExtrasResult,
 } from "../handlers/pipeline/types.ts";
 import type { Delivery } from "./delivery.ts";
+import type { PostWatch } from "./post-watch.ts";
 import type { BotStore } from "./store.ts";
 import type { BotAdapter, DeliveryTarget, MessageRef } from "./types.ts";
 
@@ -148,6 +149,12 @@ export interface BotRuntime {
   pending: Map<string, PendingSubmission>;
   /** Canonical playlist URL -> in-flight listing. */
   listings: Map<string, PendingListing>;
+  /**
+   * Video URL -> the multi-video post lists waiting on its download. Kept
+   * apart from `pending`: those submissions are already settled, and a
+   * /get of one of the videos is its own entry there.
+   */
+  postWatches: Map<string, Set<PostWatch>>;
 }
 
 /** Assembles the runtime. Pure wiring — nothing here reads or writes state. */
@@ -159,6 +166,7 @@ export function createBotRuntime(deps: BotCoreDependencies): BotRuntime {
     ),
     pending: new Map<string, PendingSubmission>(),
     listings: new Map<string, PendingListing>(),
+    postWatches: new Map<string, Set<PostWatch>>(),
   };
 }
 

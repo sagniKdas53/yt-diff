@@ -20,6 +20,9 @@ interface Harness {
   };
   submissionUpdates: Record<string, unknown>[];
   sent: string[];
+  /** Every edit, in order: the ack's and the post list's alike. */
+  edits: string[];
+  events: ReturnType<typeof createEventBus>;
 }
 
 /**
@@ -51,6 +54,8 @@ function harness(
   const indexedPost = () => (calls.listing.length > 0 ? postVideos : []);
   const submissionUpdates: Record<string, unknown>[] = [];
   const sent: string[] = [];
+  const edits: string[] = [];
+  const events = createEventBus();
 
   const ref: MessageRef = {
     platform: "telegram",
@@ -66,7 +71,10 @@ function harness(
       sent.push(text);
       return Promise.resolve(ref);
     },
-    editText: () => Promise.resolve(),
+    editText: (_ref, text) => {
+      edits.push(text);
+      return Promise.resolve();
+    },
     sendFile: () => Promise.resolve(ref),
   };
 
@@ -104,7 +112,7 @@ function harness(
 
   const core = createBotCore({
     adapters: [adapter],
-    events: createEventBus(),
+    events,
     delivery: {
       deliver: (req: { fileName: string }) => {
         calls.delivered.push({
@@ -124,7 +132,7 @@ function harness(
     resolveAndEnqueue: (urls) => {
       calls.enqueue.push(...urls);
       return Promise.resolve({
-        items: [{ url: urls[0], queuePosition: 1 }],
+        items: urls.map((url, index) => ({ url, queuePosition: index + 1 })),
         notIndexed: [],
       });
     },
@@ -162,12 +170,16 @@ function harness(
   });
 
   liveCores.push(core);
+  // What the service does at start; the post-list tests drive the bus.
+  core.subscribe();
 
   return {
     handle: (text: string) => core.handleMessage(message(text)),
     calls,
     submissionUpdates,
     sent,
+    edits,
+    events,
   };
 }
 
@@ -355,3 +367,143 @@ Deno.test("multi-video X post - a row stored before the split is indexed again, 
     assert(h.sent.some((text) => text.startsWith("This post has 4 videos")));
   }, true);
 });
+
+function postVideos(post: string, count: number): VideoRecord[] {
+  return Array.from({ length: count }, (_, i) => ({
+    videoUrl: `${post}/video/${i + 1}`,
+    videoId: `media-${i + 1}`,
+    title: `post #${i + 1}`,
+    downloadStatus: false,
+    fileName: null,
+    saveDirectory: "",
+    approximateSize: 1024,
+  }));
+}
+
+/** Lets the bus listeners' unawaited edits land. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+Deno.test("multi-video X post - the list is edited once every video is downloaded", async () => {
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos = postVideos(post, 2);
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(null, saveLocation, videos);
+    await h.handle(post);
+    const listEdits = () =>
+      h.edits.filter((text) => text.startsWith("This post has"));
+    assertEquals(listEdits(), [], "nothing finished yet, nothing to edit");
+    assertStringIncludes(h.sent.at(-1)!, "This message updates as they finish");
+
+    h.events.emit("download-done", {
+      url: videos[0].videoUrl,
+      saveDirectory: "",
+    });
+    await flush();
+    const midway = listEdits().at(-1)!;
+    assertStringIncludes(midway, "1. ✅ post #1");
+    assertStringIncludes(midway, "2. ⏳ post #2");
+    assertStringIncludes(
+      midway,
+      "1 of 2 on the server so far; 1 still downloading.",
+    );
+
+    h.events.emit("download-done", {
+      url: videos[1].videoUrl,
+      saveDirectory: "",
+    });
+    await flush();
+    const final = listEdits().at(-1)!;
+    assertStringIncludes(final, "2. ✅ post #2");
+    assertStringIncludes(
+      final,
+      "All 2 are on the server; every link plays now.",
+    );
+    // The links survive the edit.
+    for (const video of videos) {
+      assertStringIncludes(
+        final,
+        `https://example.test/watch?v=${video.videoUrl}`,
+      );
+    }
+
+    // Done: a late event for the same video edits nothing more.
+    const count = h.edits.length;
+    h.events.emit("download-done", {
+      url: videos[1].videoUrl,
+      saveDirectory: "",
+    });
+    await flush();
+    assertEquals(h.edits.length, count);
+  });
+});
+
+Deno.test("multi-video X post - a failed download is shown on the list with its reason", async () => {
+  const post = "https://x.com/someone/status/2132038276970406214";
+  const videos = postVideos(post, 3);
+  await withSaveDir(async (saveLocation) => {
+    const h = harness(null, saveLocation, videos);
+    await h.handle(post);
+    const listEdits = () =>
+      h.edits.filter((text) => text.startsWith("This post has"));
+
+    h.events.emit("download-failed", {
+      url: videos[1].videoUrl,
+      error: "Process exited with code 1",
+    });
+    await flush();
+    const early = listEdits().at(-1)!;
+    assertStringIncludes(
+      early,
+      "2. ❌ post #2\nFailed: Process exited with code 1",
+    );
+    assertStringIncludes(
+      early,
+      "0 of 3 on the server so far, 1 failed; 2 still downloading.",
+    );
+
+    h.events.emit("download-done", {
+      url: videos[0].videoUrl,
+      saveDirectory: "",
+    });
+    h.events.emit("download-done", {
+      url: videos[2].videoUrl,
+      saveDirectory: "",
+    });
+    await flush();
+    const final = listEdits().at(-1)!;
+    assertStringIncludes(final, "1. ✅ post #1");
+    assertStringIncludes(final, "3. ✅ post #3");
+    assertStringIncludes(
+      final,
+      "2 of 3 on the server, 1 failed. Send the post again to retry the 1 missing.",
+    );
+  });
+});
+
+Deno.test(
+  "multi-video X post - a video already on the server is not waited on",
+  async () => {
+    const post = "https://x.com/someone/status/2132038276970406214";
+    const videos = postVideos(post, 2);
+    videos[0] = { ...videos[0], downloadStatus: true, fileName: "video.mp4" };
+    await withSaveDir(async (saveLocation) => {
+      const h = harness(null, saveLocation, videos);
+      await h.handle(post);
+      assertEquals(h.calls.enqueue, [videos[1].videoUrl]);
+      assertStringIncludes(
+        h.sent.at(-1)!,
+        "Downloading the 1 not on the server yet",
+      );
+
+      h.events.emit("download-done", {
+        url: videos[1].videoUrl,
+        saveDirectory: "",
+      });
+      await flush();
+      const lists = h.edits.filter((text) => text.startsWith("This post has"));
+      const final = lists.at(-1)!;
+      assertStringIncludes(final, "1. ✅ post #1");
+      assertStringIncludes(final, "All 2 are on the server");
+    }, true);
+  },
+);
