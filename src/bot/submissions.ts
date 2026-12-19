@@ -9,6 +9,14 @@ import {
   resolvePostVideos,
 } from "./deliver.ts";
 import { editAck, fail, reply, settle } from "./replies.ts";
+import {
+  attachPostMessage,
+  type PostVideo,
+  type PostWatch,
+  reconcilePost,
+  renderPostList,
+  watchPost,
+} from "./post-watch.ts";
 import { formatBytes } from "./deliver.ts";
 import {
   type BotRuntime,
@@ -306,7 +314,9 @@ export async function handleSubmission(
  * every video not already on the server is queued for download there, and the
  * chat gets a single message with each video's title and player link. The
  * submission is settled as stored on the server, like /download, so the
- * reaper leaves the files alone.
+ * reaper leaves the files alone. That message is then edited as each queued
+ * download finishes or fails (see post-watch.ts), ending with whether every
+ * video made it.
  *
  * Returns false, doing nothing, for anything but a post with 2+ videos.
  */
@@ -320,34 +330,71 @@ async function answerWithPostVideos(
     return false;
   }
 
-  const missing: string[] = [];
+  const listed: PostVideo[] = [];
   for (const video of videos) {
-    if (!(await hasFileOnDisk(rt, video))) {
-      missing.push(video.videoUrl);
-    }
+    listed.push({
+      videoUrl: video.videoUrl,
+      title: video.title,
+      link: await buildPlayerLink(rt, video.videoUrl),
+      state: (await hasFileOnDisk(rt, video)) ? "on-server" : "queued",
+    });
   }
-  let queueNote = "";
+  const missing = listed.filter((video) => video.state === "queued");
+
+  // Tracked before anything is queued (see watchPost), and before the list
+  // goes out: attachPostMessage writes in whatever finished meanwhile.
+  const watch: PostWatch = {
+    adapter: entry.adapter,
+    target: entry.target,
+    ref: null,
+    videos: listed,
+    queueNote: "",
+    lastText: "",
+    timer: null,
+    stopped: false,
+    editing: Promise.resolve(),
+  };
+  watchPost(rt, watch);
+
   if (missing.length > 0) {
     try {
-      await rt.deps.resolveAndEnqueue(missing, "None");
-      queueNote = missing.length === videos.length
-        ? "\n\nDownloading them to the server now; each link plays once its download finishes."
-        : `\n\nDownloading the ${missing.length} not on the server yet; each link plays once its download finishes.`;
+      const enqueued = await rt.deps.resolveAndEnqueue(
+        missing.map((video) => video.videoUrl),
+        "None",
+      );
+      const queued = new Set(enqueued.items.map((item) => item.url));
+      const paused = new Set(enqueued.paused ?? []);
+      reconcilePost(
+        rt,
+        watch,
+        (video) =>
+          paused.has(video.videoUrl)
+            ? { state: "paused" }
+            : queued.has(video.videoUrl)
+            ? null
+            // resolveAndEnqueue stops at the first video it cannot find, so
+            // nothing past it was queued either.
+            : {
+              state: "failed",
+              error: enqueued.notIndexed.includes(video.videoUrl)
+                ? "not indexed"
+                : "not queued",
+            },
+      );
+      watch.queueNote = missing.length === videos.length
+        ? "\n\nDownloading them to the server now; each link plays once its download finishes. This message updates as they finish."
+        : `\n\nDownloading the ${missing.length} not on the server yet; each link plays once its download finishes. This message updates as they finish.`;
     } catch (error) {
-      queueNote = `\n\nCouldn't queue the downloads: ${
-        error instanceof Error ? error.message : "unknown error"
-      }`;
+      const reason = error instanceof Error ? error.message : "unknown error";
+      reconcilePost(rt, watch, () => ({
+        state: "failed",
+        error: `couldn't queue it: ${reason}`,
+      }));
+      watch.queueNote = `\n\nCouldn't queue the downloads: ${reason}`;
     }
   }
 
-  const lines: string[] = [];
-  for (const [index, video] of videos.entries()) {
-    const link = await buildPlayerLink(rt, video.videoUrl);
-    lines.push(`${index + 1}. ${video.title || video.videoUrl}\n${link}`);
-  }
-  const text = `This post has ${videos.length} videos:\n\n${
-    lines.join("\n\n")
-  }${queueNote}`;
+  const text = renderPostList(listed, watch.queueNote);
 
   await settle(rt, entry, canonicalUrl, {
     canonicalUrl: videos[0].videoUrl,
@@ -365,6 +412,8 @@ async function answerWithPostVideos(
       sent ? `${videos.length} videos in that post: list below.` : text,
     );
   }
+  // With the list unsent, the ack holds it instead, so that is what to edit.
+  await attachPostMessage(rt, watch, sent ?? entry.ack, text);
   return true;
 }
 

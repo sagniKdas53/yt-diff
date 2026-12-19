@@ -1,4 +1,5 @@
 import { deliverVideo } from "./deliver.ts";
+import { clearPostWatches, onPostVideoSettled } from "./post-watch.ts";
 import { editAck, fail, speaker } from "./replies.ts";
 import type { BotRuntime } from "./runtime.ts";
 
@@ -117,6 +118,7 @@ export function onDone(
     reason?: string | null;
   },
 ) {
+  void onPostVideoSettled(rt, payload.url, { ok: true });
   const entry = rt.pending.get(payload.url);
   if (!entry || entry.settled) {
     return;
@@ -128,6 +130,10 @@ export function onFailed(
   rt: BotRuntime,
   payload: { url: string; error?: string },
 ) {
+  void onPostVideoSettled(rt, payload.url, {
+    ok: false,
+    error: payload.error,
+  });
   const entry = rt.pending.get(payload.url);
   if (!entry || entry.settled) {
     return;
@@ -211,6 +217,7 @@ export function createSubscriptions(rt: BotRuntime) {
       }
     }
     rt.pending.clear();
+    clearPostWatches(rt);
   }
 
   return { subscribe, unsubscribe };
