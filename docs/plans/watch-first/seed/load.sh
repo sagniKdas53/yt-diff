@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Loads the test data into a throwaway Postgres on localhost:55432. Its data lives
 # in memory, so `down` or a reboot removes it. It never connects to anything else.
+# SEED_DB_PORT picks another port, and with it a separate database, so test files
+# can run side by side.
 #
 #   load.sh             start the database if needed, then load the pack and edge cases
 #   load.sh --pack-only load the pack without the edge cases, and run check.sql
@@ -9,8 +11,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
+PORT="${SEED_DB_PORT:-55432}"
 NAME=yt-diff-seed-db
-PORT=55432
+[[ "$PORT" == 55432 ]] || NAME="yt-diff-seed-db-$PORT"
 PSQL=(docker exec -i "$NAME" psql -q -U ytdiff -d vidlist -X -v ON_ERROR_STOP=1)
 
 if [[ "${1:-}" == "down" ]]; then

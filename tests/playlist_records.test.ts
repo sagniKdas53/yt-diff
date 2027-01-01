@@ -497,6 +497,32 @@ Deno.test("addPlaylist - the probe is registered against the listing's entry", a
   }
 });
 
+Deno.test("addPlaylist - a listing stopped during the probe asks nothing more", async () => {
+  // Pausing or cancelling takes the entry away and kills the probe, which then
+  // looks like one that found no title. Asking again started a yt-dlp nobody
+  // could stop, holding the only listing slot, and a resume waited behind it.
+  // The row must not appear either: it would keep its URL-derived title.
+  for (const stdout of [[], ['{"title":"Arrived as it stopped"}']]) {
+    const { rows, restore } = installTable();
+    const { deps, launched } = probeDeps([{ stdout, endsOnItsOwn: true }]);
+    const listProcesses = new Map([["key", {}]]);
+    deps.listProcesses = listProcesses;
+    deps.setProcessStatus = () => listProcesses.delete("key");
+    try {
+      const playlist = await within(
+        2000,
+        "addPlaylist",
+        addPlaylist(deps, "https://site.example/list/1", "N/A", "key"),
+      );
+      assertEquals(playlist, null);
+      assertEquals(launched.length, 1);
+      assertEquals(rows, []);
+    } finally {
+      restore();
+    }
+  }
+});
+
 Deno.test("addPlaylist - stderr is drained while stdout is read", async () => {
   // Both drains and the exit status are awaited together; a probe whose only
   // output is diagnostics must still reach the URL-derived fallback.

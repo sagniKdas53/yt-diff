@@ -184,7 +184,7 @@ throwaway Postgres. **Phase 0a results and the storage audit:**
 | Scope    | Command                                                                 | Baseline           |
 | :------- | :---------------------------------------------------------------------- | :----------------- |
 | Backend  | `deno task test:unit`                                                   | ~627, re-run on master |
-| Backend  | `deno task test:db` (needs Docker; loads `seed/` each test)             | 55 passed, ~2 min  |
+| Backend  | `deno task test:db` (needs Docker; loads `seed/` each test)             | all pass, ~2 min   |
 | Backend  | `deno task fmt:check && deno lint index.ts src/ tests/ scripts/`        |                    |
 | Backend  | `deno check index.ts src/ tests/ scripts/`                              |                    |
 | Frontend | `npx vitest run --project desktop tests/desktop/<file>` (during a task) |                    |

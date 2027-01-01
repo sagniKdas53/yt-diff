@@ -103,6 +103,48 @@ jobs:
           name: unit-test-results
           path: unit_test_results.xml
 
+  # Real SQL against a real Postgres, one throwaway database per file. Stubbed
+  # models can't notice a query that Postgres itself refuses.
+  database-tests:
+    name: Database Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      # Fetched once here; the files below start together.
+      - name: Fetch Images and Dependencies
+        run: |
+          docker pull -q postgres:16-alpine
+          deno install
+
+      - name: Run Database Tests
+        env:
+          TEST_DB_REPORTS: db_test_results
+        run: deno task test:db
+
+      - name: Parse Test Results
+        if: always()
+        uses: dorny/test-reporter@v3
+        with:
+          name: Database Test Results
+          path: db_test_results/*.xml
+          reporter: java-junit
+          fail-on-error: false
+
+      - name: Upload Test Report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: database-test-results
+          path: db_test_results
+
   # The frontend submodule carries its own eslint config and vitest suite;
   # both were advisory until now.
   frontend-tests:

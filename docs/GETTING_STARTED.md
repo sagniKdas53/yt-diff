@@ -157,6 +157,8 @@ deno task fmt    # Format code
 deno task lint   # Lint code
 deno task check  # Type check
 deno task ship   # Run check, lint, and fmt together
+deno task test:unit  # Unit tests
+deno task test:db    # Tests against a real Postgres (needs Docker)
 ```
 
 The server starts on `http://localhost:8888/ytdiff` by default.
