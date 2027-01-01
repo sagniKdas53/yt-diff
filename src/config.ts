@@ -259,7 +259,6 @@ export interface AppConfig {
     maxDownloads: number;
     cleanUpInterval: string;
     maxIdle: number;
-    maxLifetime: number;
     /**
      * Deadline for one playlist-title probe. Short on purpose: the probe asks
      * for a single string, and a probe that outlives this is holding the one
@@ -302,6 +301,8 @@ export interface AppConfig {
    * being rate limited. Raising it is the cheap answer to a 429-heavy box.
    */
   ytdlpSleepRequests: number;
+  /** How many pieces of one HLS or DASH video are fetched at once. */
+  ytdlpConcurrentFragments: number;
   restrictFilenames: boolean;
   maxFileNameLength: number;
   forceOverwrites: boolean;
@@ -430,7 +431,6 @@ export const config: AppConfig = {
       .find((value) => Number.isFinite(value) && value > 0) ?? 1,
     cleanUpInterval: Deno.env.get("CLEANUP_INTERVAL") || "*/10 * * * *",
     maxIdle: +(Deno.env.get("PROCESS_MAX_AGE") || 5 * 60 * 1000),
-    maxLifetime: +(Deno.env.get("PROCESS_MAX_LIFETIME") || 15 * 60 * 1000),
     titleProbeTimeout: +(Deno.env.get("TITLE_PROBE_TIMEOUT") || 60 * 1000),
   },
   registration: {
@@ -501,6 +501,10 @@ export const config: AppConfig = {
     if (raw === undefined || raw.trim() === "") return 0;
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  })(),
+  ytdlpConcurrentFragments: (() => {
+    const parsed = Number(Deno.env.get("YTDLP_CONCURRENT_FRAGMENTS") || 4);
+    return Number.isInteger(parsed) && parsed >= 1 ? parsed : 4;
   })(),
   restrictFilenames: Deno.env.get("RESTRICT_FILENAMES") !== "false",
   maxFileNameLength: +(Deno.env.get("MAX_FILENAME_LENGTH") || NaN),
@@ -597,6 +601,3 @@ export const config: AppConfig = {
   maxClients: 10,
   connectedClients: 0,
 };
-
-export const YT_DLP_PATCHED_CMD =
-  "import curl_cffi.curl; curl_cffi.curl.Curl.reset = lambda self: None; import sys, yt_dlp; sys.exit(yt_dlp.main())";

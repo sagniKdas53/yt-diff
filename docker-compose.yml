@@ -181,6 +181,7 @@ services:
       - MAX_LISTINGS=${MAX_LISTINGS}
       - CLEANUP_INTERVAL=${CLEANUP_INTERVAL}
       - PROCESS_MAX_AGE=${PROCESS_MAX_AGE}
+      - YTDLP_CONCURRENT_FRAGMENTS=${YTDLP_CONCURRENT_FRAGMENTS:-4}
       - TITLE_PROBE_TIMEOUT=${TITLE_PROBE_TIMEOUT:-60000}
       # Update configuration
       - TZ_PREFERRED=${TZ_PREFERRED}
@@ -372,6 +373,15 @@ services:
       - 51413:51413
       - 51413:51413/udp
       - 3128:3128 # <- Enable to use outside of the docker network
+    # gluetun reconnects its VPN by itself. The image's own timing marks it
+    # unhealthy after about 25 seconds, and autoheal then restarts it in the
+    # middle of reconnecting, over and over. This gives it about 5 minutes.
+    healthcheck:
+      test: ["CMD-SHELL", "/gluetun-entrypoint healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 10
     labels:
       # Autoheal
       - "autoheal.enable=true"

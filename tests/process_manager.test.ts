@@ -67,7 +67,7 @@ Deno.test("cleanupStaleProcesses - a pending entry past the idle limit is reaped
 
   const cleaned = cleanupStaleProcesses(
     map,
-    { maxIdleTime: 5 * 60 * 1000, maxLifetime: 15 * 60 * 1000 },
+    { maxIdleTime: 5 * 60 * 1000 },
     "list",
   );
 
@@ -91,7 +91,7 @@ Deno.test("cleanupStaleProcesses - an errored entry is reaped on the same clocks
 
   const cleaned = cleanupStaleProcesses(
     map,
-    { maxIdleTime: 5 * 60 * 1000, maxLifetime: 15 * 60 * 1000 },
+    { maxIdleTime: 5 * 60 * 1000 },
     "list",
   );
 
@@ -108,7 +108,7 @@ Deno.test("cleanupStaleProcesses - a young pending entry is left alone", () => {
 
   const cleaned = cleanupStaleProcesses(
     map,
-    { maxIdleTime: 5 * 60 * 1000, maxLifetime: 15 * 60 * 1000 },
+    { maxIdleTime: 5 * 60 * 1000 },
     "list",
   );
 
@@ -141,7 +141,6 @@ Deno.test("cleanupStaleProcesses - a stale entry's process is killed when asked"
     map,
     {
       maxIdleTime: 5 * 60 * 1000,
-      maxLifetime: 15 * 60 * 1000,
       forceKill: true,
     },
     "list",
@@ -168,7 +167,7 @@ Deno.test("cleanupStaleProcesses - a list process still producing output is spar
 
   const cleaned = cleanupStaleProcesses(
     map,
-    { maxIdleTime: 5 * 60 * 1000, maxLifetime: 15 * 60 * 1000 },
+    { maxIdleTime: 5 * 60 * 1000 },
     "list",
   );
 
@@ -200,7 +199,6 @@ Deno.test("cleanupStaleProcesses - a queued download past the idle limit is spar
     map,
     {
       maxIdleTime: 5 * 60 * 1000,
-      maxLifetime: 15 * 60 * 1000,
       forceKill: true,
     },
     "download",
@@ -238,7 +236,6 @@ Deno.test("cleanupStaleProcesses - a running download past the idle limit is rea
     map,
     {
       maxIdleTime: 5 * 60 * 1000,
-      maxLifetime: 15 * 60 * 1000,
       forceKill: true,
     },
     "download",
@@ -248,3 +245,67 @@ Deno.test("cleanupStaleProcesses - a running download past the idle limit is rea
   assertEquals(signals, ["SIGKILL"]);
   assertEquals(map.size, 0);
 });
+
+/**
+ * A running process with its own clocks, as the cleanup job sees it. Each
+ * argument is how many minutes ago the thing happened.
+ */
+function runningFor(
+  spawnType: "download" | "list",
+  minutes: { spawned: number; stdout: number; stderr?: number },
+) {
+  const signals: string[] = [];
+  const lastStdoutActivity = ago(minutes.stdout * 60 * 1000);
+  const running = entry({
+    spawnType,
+    spawnTimeStamp: ago(minutes.spawned * 60 * 1000),
+    lastStdoutActivity,
+    lastActivity: minutes.stderr === undefined
+      ? lastStdoutActivity
+      : ago(minutes.stderr * 60 * 1000),
+    spawnedProcess: {
+      kill: (signal: string) => {
+        signals.push(signal);
+        return true;
+      },
+    },
+  });
+  const map = new Map<string, ProcessLike>([["running_1", running]]);
+  const cleaned = cleanupStaleProcesses(
+    map,
+    {
+      maxIdleTime: 30 * 60 * 1000,
+      forceKill: true,
+    },
+    spawnType,
+  );
+  return { cleaned, signals };
+}
+
+for (const spawnType of ["download", "list"] as const) {
+  Deno.test(`cleanupStaleProcesses - a ${spawnType} still writing stdout is spared at any age`, () => {
+    // A large video was SIGKILLed past the halfway mark, one second after its
+    // last progress line, because it had been running for over 15 minutes.
+    for (const spawned of [16, 60, 600]) {
+      assertEquals(
+        runningFor(spawnType, { spawned, stdout: 0 }),
+        { cleaned: 0, signals: [] },
+      );
+    }
+  });
+
+  Deno.test(`cleanupStaleProcesses - a ${spawnType} writing only to stderr is spared`, () => {
+    // Retries and warnings go to stderr. A process reporting them is alive.
+    assertEquals(
+      runningFor(spawnType, { spawned: 60, stdout: 45, stderr: 1 }),
+      { cleaned: 0, signals: [] },
+    );
+  });
+
+  Deno.test(`cleanupStaleProcesses - a ${spawnType} silent on both streams is killed`, () => {
+    assertEquals(
+      runningFor(spawnType, { spawned: 60, stdout: 31, stderr: 31 }),
+      { cleaned: 1, signals: ["SIGKILL"] },
+    );
+  });
+}

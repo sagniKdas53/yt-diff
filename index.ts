@@ -3,7 +3,8 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { Redis } from "ioredis";
 
-import { type AppConfig, config, YT_DLP_PATCHED_CMD } from "./src/config.ts";
+import { type AppConfig, config } from "./src/config.ts";
+import { YT_DLP_PATCHED_CMD } from "./src/handlers/pipeline/ytdlp-command.ts";
 import { initializeDatabase } from "./src/db/models.ts";
 import {
   type AppEventMap,

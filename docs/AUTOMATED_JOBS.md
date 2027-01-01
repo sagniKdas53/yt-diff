@@ -44,11 +44,11 @@ processes (`yt-dlp` instances) that have gone stale.
    - **Queued downloads** (where `spawnedProcess` is null) → **skipped**. A
      download waiting for a semaphore slot has its `lastActivity` frozen at
      enqueue time; waiting is not idling, so cleanup leaves queued jobs alone.
-   - **Running download** processes older than `PROCESS_MAX_AGE` → forcefully
-     killed (`SIGKILL`, falling back to `SIGTERM`) and removed from the map.
-   - **Running list** processes → the `maxLifetime` kill is **skipped** if the
-     process has produced stdout data within the `maxIdle` window. This prevents
-     premature termination of large playlist scans (e.g., 5,000-item playlists).
+   - **Anything else** that has written nothing for `PROCESS_MAX_AGE` →
+     forcefully killed (`SIGKILL`, falling back to `SIGTERM`) and removed from
+     the map. Output on stdout or stderr counts as a sign of life. How long the
+     process has been running does not matter, so a large download or a
+     5,000-item playlist scan can take as long as it needs.
 3. Logs the number of cleaned processes and the next scheduled run.
 
 ### Configuration
@@ -56,7 +56,7 @@ processes (`yt-dlp` instances) that have gone stale.
 | Env Var            | Default          | Description                                                  |
 | :----------------- | :--------------- | :----------------------------------------------------------- |
 | `CLEANUP_INTERVAL` | `*/10 * * * *`   | Cron expression for cleanup frequency                        |
-| `PROCESS_MAX_AGE`  | `300000` (5 min) | Max age in milliseconds before a process is considered stale |
+| `PROCESS_MAX_AGE`  | `300000` (5 min) | Milliseconds without any output before a process is killed   |
 
 ---
 

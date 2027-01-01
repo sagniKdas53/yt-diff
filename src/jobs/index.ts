@@ -108,7 +108,6 @@ export function createJobs({
         downloadProcesses,
         {
           maxIdleTime: config.queue.maxIdle,
-          maxLifetime: config.queue.maxLifetime,
           forceKill: true,
         },
         "download",
@@ -118,7 +117,6 @@ export function createJobs({
         listProcesses,
         {
           maxIdleTime: config.queue.maxIdle,
-          maxLifetime: config.queue.maxLifetime,
           forceKill: true,
         },
         "list",

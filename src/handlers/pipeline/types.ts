@@ -124,6 +124,10 @@ export const downloadOptions = [
   "http:5",
   "--retry-sleep",
   "fragment:exp=1:20",
+  // Pieces of one HLS or DASH video fetched at once. Only safe to stop and
+  // resume with the patch in ytdlp-command.ts.
+  "--concurrent-fragments",
+  String(config.ytdlpConcurrentFragments),
   ...sidecarOptions,
   "--progress-template",
   // One line per update, carrying the counters the job drawer reads.
@@ -766,7 +770,6 @@ export interface PipelineHandlerDependencies {
 
 export interface CleanupOptions {
   maxIdleTime?: number;
-  maxLifetime?: number;
   forceKill?: boolean;
 }
 
