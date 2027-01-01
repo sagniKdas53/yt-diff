@@ -542,6 +542,8 @@ VideoFiling.init({
   ],
 });
 
+const USERNAME_INDEX = "idx_user_accounts_username";
+
 export class UserAccount extends Model<
   InferAttributes<UserAccount>,
   InferCreationAttributes<UserAccount>
@@ -561,10 +563,11 @@ UserAccount.init({
     primaryKey: true,
     allowNull: false,
   },
+  // Unique through the named index below, not `unique: true`: `sync({ alter:
+  // true })` adds another copy of an unnamed constraint on every boot.
   username: {
     type: DataTypes.STRING,
     allowNull: false,
-    unique: true,
   },
   passwordHash: {
     type: DataTypes.STRING,
@@ -587,7 +590,42 @@ UserAccount.init({
 }, {
   sequelize,
   modelName: "user_account",
+  indexes: [
+    { unique: true, fields: ["username"], name: USERNAME_INDEX },
+  ],
 });
+
+/**
+ * Drops the unique constraints on `username` that earlier versions added, one
+ * per boot. The named index has to be there first, so usernames are unique
+ * throughout; it is an index and not a constraint, so this never matches it.
+ *
+ * @returns How many were dropped.
+ */
+async function dropDuplicateUsernameConstraints(): Promise<number> {
+  const [found] = await sequelize.query(
+    `SELECT quote_ident(c.conname) AS name
+       FROM pg_constraint c
+       JOIN pg_attribute a
+         ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+      WHERE c.conrelid = 'user_accounts'::regclass
+        AND c.contype = 'u'
+        AND a.attname = 'username'
+        AND EXISTS (
+          SELECT 1 FROM pg_indexes
+           WHERE schemaname = current_schema()
+             AND indexname = '${USERNAME_INDEX}'
+        )`,
+  ) as [Array<{ name: string }>, unknown];
+  if (found.length > 0) {
+    await sequelize.query(
+      `ALTER TABLE user_accounts ${
+        found.map(({ name }) => `DROP CONSTRAINT ${name}`).join(", ")
+      }`,
+    );
+  }
+  return found.length;
+}
 
 /**
  * One chat-bot request, from the message that arrived to the file that was
@@ -849,6 +887,18 @@ export async function initializeDatabase() {
       );
     } catch (err) {
       logger.error("Failed to create indexes", {
+        error: (err as Error).message,
+      });
+    }
+
+    try {
+      const dropped = await dropDuplicateUsernameConstraints();
+      if (dropped > 0) {
+        logger.info("Removed duplicate username constraints", { dropped });
+      }
+    } catch (err) {
+      // They cost space and a little time per write, never correctness.
+      logger.error("Failed to remove duplicate username constraints", {
         error: (err as Error).message,
       });
     }

@@ -73,14 +73,17 @@ export async function tryServeNativeFile(
 
     if (rangeHeader) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-      if (match) {
-        const start = match[1] ? parseInt(match[1], 10) : 0;
-        const end = match[2] ? parseInt(match[2], 10) : totalSize - 1;
+      if (match && (match[1] || match[2])) {
+        // `-500` is the last 500 bytes, and an end past the file means its end.
+        const lastByte = totalSize - 1;
+        const start = match[1]
+          ? parseInt(match[1], 10)
+          : Math.max(0, totalSize - parseInt(match[2], 10));
+        const end = match[1] && match[2]
+          ? Math.min(parseInt(match[2], 10), lastByte)
+          : lastByte;
 
-        if (
-          Number.isNaN(start) || Number.isNaN(end) || start > end ||
-          start < 0 || end >= totalSize
-        ) {
+        if (start > end) {
           headers.set("Content-Range", `bytes */${totalSize}`);
           return new Response(null, {
             status: 416,

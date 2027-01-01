@@ -522,6 +522,13 @@ export async function executeListing(
           // invisible to the cleanup job.
           processKey,
         );
+        if (newPlaylist === null) {
+          return {
+            url: videoUrl,
+            title: "Playlist",
+            status: isRunPaused(rt, processKey) ? "paused" : "cancelled",
+          };
+        }
         playlistTitle = newPlaylist.title;
         seekPlaylistListTo = newPlaylist.sortOrder;
       }

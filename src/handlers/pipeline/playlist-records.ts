@@ -27,6 +27,8 @@ export interface PlaylistRecordDependencies {
     status: ProcessStatus,
     options?: ProcessStatusOptions,
   ) => boolean;
+  /** The running listings. Pausing or cancelling one takes its entry out. */
+  listProcesses?: ReadonlyMap<string, unknown>;
 }
 
 /**
@@ -220,13 +222,22 @@ function titleFromProbeLine(line: string): string {
  * The exit code is not consulted for either probe: 1 is what `--ignore-errors`
  * returns when some items failed and others did not, so one usable line is the
  * whole success condition.
+ *
+ * Returns null, having created nothing, when the listing was paused or
+ * cancelled meanwhile. That kills the probe, which then reads like one that
+ * found no title: asking again would start a yt-dlp nobody can stop, and the
+ * row would keep its URL-derived title after a resume.
  */
 export async function addPlaylist(
   deps: PlaylistRecordDependencies,
   playlistUrl: string,
   monitoringType: string,
   processKey?: string,
-): Promise<PlaylistMetadata> {
+): Promise<PlaylistMetadata | null> {
+  const wasStopped = () =>
+    processKey !== undefined &&
+    deps.listProcesses?.has(processKey) === false;
+
   let probe = await probePlaylistTitle(
     deps,
     playlistUrl,
@@ -234,6 +245,7 @@ export async function addPlaylist(
     "Trying to get playlist title",
     processKey,
   );
+  if (wasStopped()) return null;
   let playlistTitle = probe.line ? titleFromProbeLine(probe.line) : "";
 
   if (!playlistTitle && !probe.timedOut) {
@@ -248,6 +260,7 @@ export async function addPlaylist(
       "Retrying playlist title against the first items",
       processKey,
     );
+    if (wasStopped()) return null;
     playlistTitle = probe.line ? titleFromProbeLine(probe.line) : "";
   }
 

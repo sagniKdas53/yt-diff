@@ -1,4 +1,4 @@
-import { col, fn, Op, type WhereOptions } from "sequelize";
+import { cast, col, fn, Op, where, type WhereOptions } from "sequelize";
 
 import {
   BotHeartbeat,
@@ -447,7 +447,13 @@ export function createSequelizeBotStore(): BotStore {
 
     async findSubmissionByPrefix(chatId, idPrefix) {
       const rows = await BotSubmission.findAll({
-        where: { chatId, id: { [Op.like]: `${idPrefix}%` } },
+        where: {
+          chatId,
+          // `id` is a uuid, and Postgres has no LIKE for those.
+          [Op.and]: where(cast(col("id"), "text"), {
+            [Op.startsWith]: idPrefix,
+          }),
+        },
         limit: 2,
       });
       // An ambiguous prefix is treated as no match rather than guessing.
