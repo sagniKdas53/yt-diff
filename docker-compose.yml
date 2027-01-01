@@ -300,7 +300,8 @@ services:
     container_name: pgadmin4
     restart: always
     ports:
-      - "8686:80"
+      # Loopback only: this is the database admin page.
+      - "127.0.0.1:8686:80"
     secrets:
       - pg_admin_email
       - pg_admin_password
