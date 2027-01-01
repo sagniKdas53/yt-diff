@@ -56,11 +56,18 @@ export function getProcessStates(processMap: Map<string, ProcessLike>) {
   return JSON.stringify(Object.fromEntries(states));
 }
 
+/**
+ * Drops finished entries and kills the ones that have gone silent.
+ *
+ * Output is the only heartbeat: anything yt-dlp writes, to stdout or stderr,
+ * moves `lastActivity`. How long a process has been running says nothing about
+ * whether it is stuck. An age limit here used to SIGKILL large downloads one
+ * second after their last progress line.
+ */
 export function cleanupStaleProcesses(
   processMap: Map<string, ProcessLike>,
   {
     maxIdleTime = config.queue.maxIdle,
-    maxLifetime = config.queue.maxLifetime,
     forceKill = false,
   } = {},
   processType: string,
@@ -69,9 +76,9 @@ export function cleanupStaleProcesses(
   let cleanedCount = 0;
 
   logger.info(
-    `Cleaning up processes older than ${
+    `Cleaning up ${processType} processes with no output for ${
       maxIdleTime / 1000
-    } seconds in ${processType} processes`,
+    } seconds`,
   );
   logger.trace("Current process states:", {
     states: getProcessStates(processMap),
@@ -81,16 +88,12 @@ export function cleanupStaleProcesses(
     const {
       status,
       lastActivity,
-      lastStdoutActivity,
       spawnTimeStamp,
       spawnedProcess,
     } = process;
 
     const age = now - spawnTimeStamp;
     const idleTime = now - lastActivity;
-    const stdoutIdleTime = lastStdoutActivity ? now - lastStdoutActivity : age;
-    const isErrorOnly = lastStdoutActivity &&
-      (lastActivity > lastStdoutActivity) && (stdoutIdleTime > maxIdleTime);
 
     if (status === "completed" || status === "failed") {
       processMap.delete(processId);
@@ -106,7 +109,7 @@ export function cleanupStaleProcesses(
     // "Process entry not found". Listings are not affected — they register
     // after acquiring, so they are running (or about to be) by the time they
     // are visible here. Waiting is not idling, so nothing without a spawned
-    // process is reaped on the idle or age clocks.
+    // process is reaped on the idle clock.
     if (processType === "download" && !spawnedProcess) {
       logger.info(
         `Skipping cleanup for queued download ${processId} (age: ${
@@ -123,23 +126,7 @@ export function cleanupStaleProcesses(
     // is what happened on 2026-09-04: the entry read `status: "pending",
     // spawnedProcess: null` while its untracked title probe held the listing
     // semaphore, and two cleanup runs walked straight past it.
-    if (idleTime > maxIdleTime || age > maxLifetime || isErrorOnly) {
-      const isActivelyProducingData = lastStdoutActivity &&
-        (now - lastStdoutActivity < maxIdleTime);
-      if (
-        processType === "list" && isActivelyProducingData &&
-        !(idleTime > maxIdleTime) && !isErrorOnly
-      ) {
-        logger.info(
-          `Skipping cleanup for active list process ${processId} (age: ${
-            Math.round(age / 1000)
-          }s, last stdout: ${
-            Math.round((now - lastStdoutActivity) / 1000)
-          }s ago)`,
-        );
-        continue;
-      }
-
+    if (idleTime > maxIdleTime) {
       if (spawnedProcess?.kill && forceKill) {
         try {
           const killed = spawnedProcess.kill("SIGKILL");

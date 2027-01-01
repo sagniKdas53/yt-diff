@@ -321,27 +321,28 @@ Open `https://your.hostname/ytdiff` in your browser to access the UI.
 
 ### Downloads & Listings
 
-| Variable               | Default                   | Description                                                                                                 |
-| :--------------------- | :------------------------ | :---------------------------------------------------------------------------------------------------------- |
-| `SAVE_PATH`            | `/home/.../yt-diff-data/` | Root directory for downloaded files                                                                         |
-| `COOKIES_FILE`         | —                         | Path to Netscape-format cookies file (global fallback for all sites)                                        |
-| `X_COOKIES_FILE`       | —                         | Path to cookies file for x.com only (overrides `COOKIES_FILE`)                                              |
-| `YOUTUBE_COOKIES_FILE` | —                         | Path to cookies file for YouTube only (overrides `COOKIES_FILE`)                                            |
-| `X_COOKIES_SEED_FILE`  | —                         | Read-only seed copied over `X_COOKIES_FILE` when it changes (`YOUTUBE_COOKIES_SEED_FILE` likewise). The cookie files must be writable: yt-dlp only gets per-run copies, merged back on exit. See docs/YOUTUBE_AUTH_AND_SCRAPING.md |
-| `COOKIE_LEASE_DIR`     | `/run/ytdiff-leases`      | Where per-run cookie copies live (a tmpfs in compose)                                                       |
-| `COOKIE_LEASE_TTL_MINUTES` | `360`                 | Longest one yt-dlp run may hold cookies before it is stopped                                                |
-| `PROXY_STRING_FILE`    | —                         | Path to file containing HTTP proxy URL                                                                      |
-| `PROXY_STRING`         | —                         | Direct proxy URL (fallback). Applied only to `x.com`, `iwara.tv` and YouTube; every other site connects directly. |
-| `SLEEP`                | `3`                       | Seconds to wait before starting jobs on boot                                                                |
-| `CHUNK_SIZE_DEFAULT`   | `10`                      | Videos per processing chunk during listing                                                                  |
-| `MAX_DOWNLOADS`        | `1`                       | Max concurrent download processes                                                                           |
-| `MAX_LISTINGS`         | `1`                       | Max concurrent listing processes                                                                            |
-| `SAVE_SUBTITLES`       | `true`                    | Download subtitle files                                                                                     |
-| `SAVE_DESCRIPTION`     | `true`                    | Download description files                                                                                  |
-| `SAVE_COMMENTS`        | `true`                    | Download comments as JSON                                                                                   |
-| `SAVE_THUMBNAIL`       | `true`                    | Download thumbnail images                                                                                   |
-| `RESTRICT_FILENAMES`   | `true`                    | Use `yt-dlp --restrict-filenames`                                                                           |
-| `MAX_FILENAME_LENGTH`  | —                         | Truncate filenames to this length                                                                           |
+| Variable                     | Default                   | Description                                                                                                                                                                                                                        |
+| :--------------------------- | :------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SAVE_PATH`                  | `/home/.../yt-diff-data/` | Root directory for downloaded files                                                                                                                                                                                                |
+| `COOKIES_FILE`               | —                         | Path to Netscape-format cookies file (global fallback for all sites)                                                                                                                                                               |
+| `X_COOKIES_FILE`             | —                         | Path to cookies file for x.com only (overrides `COOKIES_FILE`)                                                                                                                                                                     |
+| `YOUTUBE_COOKIES_FILE`       | —                         | Path to cookies file for YouTube only (overrides `COOKIES_FILE`)                                                                                                                                                                   |
+| `X_COOKIES_SEED_FILE`        | —                         | Read-only seed copied over `X_COOKIES_FILE` when it changes (`YOUTUBE_COOKIES_SEED_FILE` likewise). The cookie files must be writable: yt-dlp only gets per-run copies, merged back on exit. See docs/YOUTUBE_AUTH_AND_SCRAPING.md |
+| `COOKIE_LEASE_DIR`           | `/run/ytdiff-leases`      | Where per-run cookie copies live (a tmpfs in compose)                                                                                                                                                                              |
+| `COOKIE_LEASE_TTL_MINUTES`   | `360`                     | Longest one yt-dlp run may hold cookies before it is stopped                                                                                                                                                                       |
+| `PROXY_STRING_FILE`          | —                         | Path to file containing HTTP proxy URL                                                                                                                                                                                             |
+| `PROXY_STRING`               | —                         | Direct proxy URL (fallback). Applied only to `x.com`, `iwara.tv` and YouTube; every other site connects directly.                                                                                                                  |
+| `SLEEP`                      | `3`                       | Seconds to wait before starting jobs on boot                                                                                                                                                                                       |
+| `CHUNK_SIZE_DEFAULT`         | `10`                      | Videos per processing chunk during listing                                                                                                                                                                                         |
+| `MAX_DOWNLOADS`              | `1`                       | Max concurrent download processes                                                                                                                                                                                                  |
+| `MAX_LISTINGS`               | `1`                       | Max concurrent listing processes                                                                                                                                                                                                   |
+| `SAVE_SUBTITLES`             | `true`                    | Download subtitle files                                                                                                                                                                                                            |
+| `SAVE_DESCRIPTION`           | `true`                    | Download description files                                                                                                                                                                                                         |
+| `SAVE_COMMENTS`              | `true`                    | Download comments as JSON                                                                                                                                                                                                          |
+| `SAVE_THUMBNAIL`             | `true`                    | Download thumbnail images                                                                                                                                                                                                          |
+| `RESTRICT_FILENAMES`         | `true`                    | Use `yt-dlp --restrict-filenames`                                                                                                                                                                                                  |
+| `MAX_FILENAME_LENGTH`        | —                         | Truncate filenames to this length                                                                                                                                                                                                  |
+| `YTDLP_CONCURRENT_FRAGMENTS` | `4`                       | Pieces of one HLS or DASH video fetched at once; `1` turns it off                                                                                                                                                                  |
 
 ### YouTube API (Optional)
 
@@ -363,7 +364,7 @@ Open `https://your.hostname/ytdiff` in your browser to access the UI.
 | `PRUNE_INTERVAL`        | `*/30 * * * *` | Cron expression for orphan video pruning                              |
 | `CLEANUP_INTERVAL`      | `*/10 * * * *` | Cron expression for stale process cleanup                             |
 | `EXTRAS_RETRY_INTERVAL` | `7 * * * *`    | Cron expression for retrying rate-limited sidecars (hourly)           |
-| `PROCESS_MAX_AGE`       | `300000`       | Max process age in ms before cleanup kills it                         |
+| `PROCESS_MAX_AGE`       | `300000`       | Time in ms without any output before cleanup kills a process          |
 | `TITLE_PROBE_TIMEOUT`   | `60000`        | Deadline in ms for the yt-dlp probe that reads a new playlist's title |
 | `TZ_PREFERRED`          | `Asia/Kolkata` | Timezone for cron job scheduling                                      |
 
