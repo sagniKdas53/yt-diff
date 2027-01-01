@@ -519,6 +519,14 @@ function renderTsType(schema: unknown, indent: string): string {
     })`;
   }
   if (typeof s.$ref === "string") return "unknown"; // reused:"inline" keeps these away
+  // zod 4.6 writes a union of primitives as `type: ["string", "null"]` where it
+  // used to write an `anyOf`. Both mean the same thing and render the same way.
+  if (Array.isArray(s.type)) {
+    return `(${
+      (s.type as unknown[]).map((type) => renderTsType({ ...s, type }, indent))
+        .join(" | ")
+    })`;
+  }
 
   switch (s.type) {
     case "string":
