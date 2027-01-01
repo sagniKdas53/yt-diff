@@ -65,3 +65,20 @@ ${FRAGMENT_RESUME_PATCH}
 import yt_dlp
 sys.exit(yt_dlp.main())
 `;
+
+/**
+ * The `--extractor-args` value for every YouTube run.
+ *
+ * YouTube answers the default clients with "confirm you're not a bot" when the
+ * request comes from the VPN. The embedded player's client still gets through,
+ * without an account or cookies, so its formats are there when the default
+ * ones are refused.
+ *
+ * All YouTube arguments belong in this one value: yt-dlp keeps only the last
+ * `--extractor-args` it is given for a site. Comments are capped because
+ * paging through every thread is what brings on the 429s.
+ */
+export function youtubeExtractorArgs(saveComments: boolean): string {
+  return "youtube:player_client=default,web_embedded" +
+    (saveComments ? ";max_comments=100" : "");
+}

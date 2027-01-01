@@ -87,10 +87,6 @@ const sidecarOptions: string[] = [
   config.saveComments ? "--write-comments" : "",
   config.saveComments ? "--write-info-json" : "",
   config.saveComments ? "--no-write-playlist-metafiles" : "",
-  // Page through every comment thread otherwise, which is where the 429s
-  // come from in the first place.
-  config.saveComments ? "--extractor-args" : "",
-  config.saveComments ? "youtube:max_comments=100" : "",
   config.saveThumbnail ? "--write-thumbnail" : "",
   config.restrictFilenames ? "--restrict-filenames" : "",
   "-P",

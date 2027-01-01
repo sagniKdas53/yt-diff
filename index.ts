@@ -4,7 +4,10 @@ import jwt from "jsonwebtoken";
 import { Redis } from "ioredis";
 
 import { type AppConfig, config } from "./src/config.ts";
-import { YT_DLP_PATCHED_CMD } from "./src/handlers/pipeline/ytdlp-command.ts";
+import {
+  youtubeExtractorArgs,
+  YT_DLP_PATCHED_CMD,
+} from "./src/handlers/pipeline/ytdlp-command.ts";
 import { initializeDatabase } from "./src/db/models.ts";
 import {
   type AppEventMap,
@@ -281,6 +284,11 @@ const siteArgBuilders: SiteArgBuilder[] = [
     }
     return [];
   },
+  // YouTube
+  (url, config) =>
+    isSiteYouTube(url)
+      ? ["--extractor-args", youtubeExtractorArgs(config.saveComments)]
+      : [],
 ];
 
 export function buildSiteArgs(url: string, config: AppConfig): string[] {
